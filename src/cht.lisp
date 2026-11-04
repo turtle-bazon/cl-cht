@@ -20,7 +20,8 @@
 ;;;                   otherwise falls back to :sharded. Probing dispatches
 ;;;                   AVX2/SSE2 at runtime, so a binary built on one host runs
 ;;;                   on another.
-;;;   :auto         — :fast when the SIMD backend is available, else :sharded
+;;;   :auto         — :sharded (the chained table is faster for the small,
+                  high-churn connection maps; :fast/:simd remain explicit)
 
 (defstruct (shard (:constructor %make-shard-struct))
   (lock nil)
@@ -74,12 +75,13 @@ intrinsics loaded from SB-CPU-FEATURES.")
 TEST is one of EQ, EQL, EQUAL, EQUALP.
 SIZE is the expected number of entries (used to size the shards).
 MODE is:
-  :auto         — :fast when the SIMD backend is available, else :sharded
+  :auto         — :sharded (the chained table is faster for the small,
+                  high-churn connection maps; :fast/:simd remain explicit)
   :fast / :simd — SIMD-probed table when available, else :sharded
   :sharded      — N shards, N locks (portable fast path)
   :synchronized — one lock (portable, simplest)
 SHARDS is the number of shards in :sharded mode (ignored otherwise)."
-  (let* ((mode (if (eq mode :auto) :fast mode))
+  (let* ((mode (if (eq mode :auto) :sharded mode))
          (simd (and (member mode '(:fast :simd)) *simd-available-p*)))
     (if simd
         ;; SIMD backend: our own SIMD-probed table (src/simd.lisp).

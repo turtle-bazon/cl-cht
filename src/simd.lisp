@@ -185,6 +185,11 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
          (h2 (%h2 hash)))
     (multiple-value-bind (slot found tomb)
         (%simd-find-writable shard test key hash)
+      ;; A shard full of tombstones can have no writable slot; grow and retry.
+      (when (null slot)
+        (%simd-rehash shard test)
+        (multiple-value-setq (slot found tomb)
+          (%simd-find-writable shard test key hash)))
       (when found
         (setf (aref (simd-shard-vals shard) slot) value)
         (return-from %simd-put value))
@@ -222,6 +227,10 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
                                 (aref vals slot) nil)
                           (decf (simd-shard-count shard))
                           (incf (simd-shard-tomb shard))
+                          (when (> (* 2 (+ (simd-shard-count shard)
+                                           (simd-shard-tomb shard)))
+                                   (simd-shard-capacity shard))
+                            (%simd-rehash shard test))
                           (return-from %simd-rem t))
                         (setf cand (logand cand (1- cand)))))
              (when (plusp (funcall eq-mask meta pos +slot-empty+))
