@@ -13,9 +13,14 @@
 ;;; Buckets are alists (chaining). No CL hash tables are used, so the
 ;;; SBCL concurrent-grow bug cannot occur.
 ;;;
-;;; Modes:
+;; ; Modes:
 ;;;   :synchronized — one shard (simplest)
 ;;;   :sharded      — N shards, N locks (fast path, contention / N)
+;;;   :fast / :simd — SIMD-probed table (src/simd.lisp), SBCL/x86-64 only;
+;;;                   otherwise falls back to :sharded. Probing dispatches
+;;;                   AVX2/SSE2 at runtime, so a binary built on one host runs
+;;;                   on another.
+;;;   :auto         — :fast when the SIMD backend is available, else :sharded
 
 (defstruct (shard (:constructor %make-shard-struct))
   (lock nil)
@@ -25,13 +30,16 @@
   (load-factor 0.75 :type single-float))
 
 (defvar *simd-available-p*
-  #+sbcl (and (find :simd *features*)
-              (member :threadmill (list-all-packages) :key #'package-name :test #'string-equal))
+  #+sbcl (and (member :x86-64 *features*)
+              (find-package :sb-cpu-features)
+              (fboundp 'sb-cpu-features:%sse2-load))
   #-sbcl nil
-  "True when a SIMD-accelerated concurrent table (the threadmill backend) can
-be used: an SBCL built with SIMD VOP support and the threadmill system loaded.")
+  "True when the SIMD-probed backend can run: SBCL on x86-64 with the SIMD
+intrinsics loaded from SB-CPU-FEATURES.")
 
 (defstruct (cht (:constructor %make-cht))
+  (backend :chained :type (member :chained :simd))
+  (tm-table nil)
   (mode :synchronized :type (member :synchronized :sharded :fast))
   (test 'eql :type symbol)
   (test-fn #'eql :type function)
@@ -60,32 +68,50 @@ be used: an SBCL built with SIMD VOP support and the threadmill system loaded.")
     (loop while (< p n) do (setf p (* p 2)))
     p))
 
-(defun make-cht (&key (test 'eql) (size 64) (mode :synchronized) (shards 16))
+(defun make-cht (&key (test 'eql) (size 64) (mode :auto) (shards 16))
   "Create a concurrent hash table.
 
 TEST is one of EQ, EQL, EQUAL, EQUALP.
 SIZE is the expected number of entries (used to size the shards).
-MODE is :synchronized (one lock) or :sharded (SHARDS locks).
+MODE is:
+  :auto         — :fast when the SIMD backend is available, else :sharded
+  :fast / :simd — SIMD-probed table when available, else :sharded
+  :sharded      — N shards, N locks (portable fast path)
+  :synchronized — one lock (portable, simplest)
 SHARDS is the number of shards in :sharded mode (ignored otherwise)."
-  (let* ((mode (if (and (eq mode :fast) (not *simd-available-p*))
-                   :sharded
-                   mode))
-         (n (if (member mode '(:sharded :fast)) (%next-pow2 (max 1 shards)) 1))
-         (per-shard (%next-pow2 (max 8 (ceiling (max 1 size) n))))
-         (test-fn (%resolve-test test))
-         (table (%make-cht :mode mode :test test :test-fn test-fn
-                           :shard-count n
-                           :shard-mask (1- n))))
-    (when (eq mode :fast)
-      ;; :fast is the SIMD backend when the host SBCL supports it; until then
-      ;; it is the sharded chained table (same semantics, same safety).
-      (setf mode :sharded
-            (cht-mode table) :sharded))
-    (let ((v (make-array n)))
-      (dotimes (i n)
-        (setf (aref v i) (%make-shard per-shard)))
-      (setf (cht-shards table) v))
-    table))
+  (let* ((mode (if (eq mode :auto) :fast mode))
+         (simd (and (member mode '(:fast :simd)) *simd-available-p*)))
+    (if simd
+        ;; SIMD backend: our own SIMD-probed table (src/simd.lisp).
+        (let* ((n (%next-pow2 (max 1 shards)))
+               (per-shard (%next-pow2 (max +simd-group+
+                                           (* +simd-group+
+                                              (ceiling (max 1 size) n)))))
+               (test-fn (%resolve-test test))
+               (table (%make-cht :backend :simd
+                                 :mode :fast
+                                 :test test
+                                 :test-fn test-fn
+                                 :shard-count n
+                                 :shard-mask (1- n))))
+          (let ((v (make-array n)))
+            (dotimes (i n)
+              (setf (aref v i) (%make-simd-shard per-shard)))
+            (setf (cht-shards table) v))
+          table)
+        (let* ((mode (if (member mode '(:fast :simd)) :sharded mode))
+               (n (if (eq mode :sharded) (%next-pow2 (max 1 shards)) 1))
+               (per-shard (%next-pow2 (max 8 (ceiling (max 1 size) n))))
+               (test-fn (%resolve-test test))
+               (table (%make-cht :backend :chained
+                                 :mode mode :test test :test-fn test-fn
+                                 :shard-count n
+                                 :shard-mask (1- n))))
+          (let ((v (make-array n)))
+            (dotimes (i n)
+              (setf (aref v i) (%make-shard per-shard)))
+            (setf (cht-shards table) v))
+          table))))
 
 (declaim (inline %hash %shard-for %bucket-index))
 
@@ -160,61 +186,89 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
 
 ;;; ---- public API ----
 
+(declaim (inline %lock-of))
+(defun %lock-of (cht shard)
+  (if (eq (cht-backend cht) :simd)
+      (simd-shard-lock shard)
+      (shard-lock shard)))
+
 (defun cht-get (cht key)
   "Return (VALUES VALUE FOUND-P) for KEY."
-  (let* ((shard (%shard-for cht key))
-         (hash (sxhash key)))
-    (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-get shard (cht-test-fn cht) key hash))))
+  (let ((shard (%shard-for cht key)))
+    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+      (if (eq (cht-backend cht) :simd)
+          (%simd-get shard (cht-test-fn cht) key (sxhash key))
+          (%shard-get shard (cht-test-fn cht) key (sxhash key))))))
 
 (defun cht-put (cht key value)
   "Store VALUE under KEY. Returns VALUE."
-  (let* ((shard (%shard-for cht key))
-         (hash (sxhash key)))
-    (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-put shard (cht-test-fn cht) key value hash))))
+  (let ((shard (%shard-for cht key)))
+    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+      (if (eq (cht-backend cht) :simd)
+          (%simd-put shard (cht-test-fn cht) key value)
+          (%shard-put shard (cht-test-fn cht) key value (sxhash key))))))
 
 (defun cht-rem (cht key)
   "Remove KEY. Returns T when it was present."
-  (let* ((shard (%shard-for cht key))
-         (hash (sxhash key)))
-    (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-rem shard (cht-test-fn cht) key hash))))
+  (let ((shard (%shard-for cht key)))
+    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+      (if (eq (cht-backend cht) :simd)
+          (%simd-rem shard (cht-test-fn cht) key)
+          (%shard-rem shard (cht-test-fn cht) key (sxhash key))))))
 
 (defun cht-clr (cht)
   "Remove every entry."
-  (let ((shards (cht-shards cht)))
+  (let ((shards (cht-shards cht))
+        (simd (eq (cht-backend cht) :simd)))
     (dotimes (i (length shards))
       (let ((shard (aref shards i)))
-        (bordeaux-threads:with-lock-held ((shard-lock shard))
-          (let ((capacity (shard-capacity shard)))
-            (setf (shard-buckets shard) (%make-buckets capacity)
-                  (shard-count shard) 0))))))
+        (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+          (if simd
+              (let ((capacity (simd-shard-capacity shard)))
+                (setf (simd-shard-meta shard)
+                      (make-array capacity :element-type '(unsigned-byte 8)
+                                  :initial-element +slot-empty+)
+                      (simd-shard-keys shard) (make-array capacity :initial-element nil)
+                      (simd-shard-vals shard) (make-array capacity :initial-element nil)
+                      (simd-shard-count shard) 0
+                      (simd-shard-tomb shard) 0))
+              (let ((capacity (shard-capacity shard)))
+                (setf (shard-buckets shard) (%make-buckets capacity)
+                      (shard-count shard) 0)))))))
   nil)
 
 (defun cht-count (cht)
-  "The number of entries (takes each shard's read lock in turn)."
+  "The number of entries."
   (let ((total 0)
-        (shards (cht-shards cht)))
+        (shards (cht-shards cht))
+        (simd (eq (cht-backend cht) :simd)))
     (dotimes (i (length shards))
       (let ((shard (aref shards i)))
-        (bordeaux-threads:with-lock-held ((shard-lock shard))
-          (incf total (shard-count shard)))))
+        (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+          (incf total (if simd
+                          (simd-shard-count shard)
+                          (shard-count shard))))))
     total))
 
 (defun cht-map (function cht)
-  "Call FUNCTION with KEY and VALUE for each entry.
-
-FUNCTION runs under the shard's read lock, so it must not call back into
-CHT or block."
-  (let ((shards (cht-shards cht)))
+  "Call FUNCTION with KEY and VALUE for each entry."
+  (let ((shards (cht-shards cht))
+        (simd (eq (cht-backend cht) :simd)))
     (dotimes (i (length shards))
       (let ((shard (aref shards i)))
-        (bordeaux-threads:with-lock-held ((shard-lock shard))
-          (let ((buckets (shard-buckets shard)))
-            (dotimes (j (length buckets))
-              (dolist (pair (aref buckets j))
-                (funcall function (car pair) (cdr pair))))))))))
+        (bordeaux-threads:with-lock-held ((%lock-of cht shard))
+          (if simd
+              (let* ((meta (simd-shard-meta shard))
+                     (keys (simd-shard-keys shard))
+                     (vals (simd-shard-vals shard)))
+                (dotimes (j (length meta))
+                  (unless (or (= (aref meta j) +slot-empty+)
+                              (= (aref meta j) +slot-tomb+))
+                    (funcall function (aref keys j) (aref vals j)))))
+              (let ((buckets (shard-buckets shard)))
+                (dotimes (j (length buckets))
+                  (dolist (pair (aref buckets j))
+                    (funcall function (car pair) (cdr pair)))))))))))
 
 (defun cht-keys (cht)
   "A fresh list of the table's keys."
@@ -229,13 +283,10 @@ CHT or block."
     acc))
 
 (defmacro with-cht-lock ((cht key) &body body)
-  "Run BODY under the shard lock KEY belongs to.
-
-For compound operations that must be atomic (check-then-act). Uses the
-write lock, so a compound read-modify-write is exclusive."
+  "Run BODY under the shard lock KEY belongs to."
   (let ((shard (gensym "SHARD")))
     `(let ((,shard (%shard-for ,cht ,key)))
-       (bordeaux-threads:with-lock-held ((shard-lock ,shard))
+       (bordeaux-threads:with-lock-held ((%lock-of ,cht ,shard))
          ,@body))))
 
 ;;; ---- CL-compatible API ----
