@@ -297,8 +297,10 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
   "Like GETHASH: (VALUES VALUE PRESENT-P)."
   (cht-get cht key))
 
-(defun (setf cht-gethash) (value key cht)
-  "Like (SETF (GETHASH KEY TABLE))."
+(defun (setf cht-gethash) (value key cht &optional default)
+  "Like (SETF (GETHASH KEY TABLE)), accepting the DEFAULT that INCF and
+CALLF read through."
+  (declare (ignore default))
   (cht-put cht key value))
 
 (defun cht-remhash (key cht)
