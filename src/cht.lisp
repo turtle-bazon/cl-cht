@@ -24,8 +24,15 @@
   (count 0 :type fixnum)
   (load-factor 0.75 :type single-float))
 
+(defvar *simd-available-p*
+  #+sbcl (and (find :simd *features*)
+              (member :threadmill (list-all-packages) :key #'package-name :test #'string-equal))
+  #-sbcl nil
+  "True when a SIMD-accelerated concurrent table (the threadmill backend) can
+be used: an SBCL built with SIMD VOP support and the threadmill system loaded.")
+
 (defstruct (cht (:constructor %make-cht))
-  (mode :synchronized :type (member :synchronized :sharded))
+  (mode :synchronized :type (member :synchronized :sharded :fast))
   (test 'eql :type symbol)
   (test-fn #'eql :type function)
   (shard-count 1 :type fixnum)
@@ -60,12 +67,20 @@ TEST is one of EQ, EQL, EQUAL, EQUALP.
 SIZE is the expected number of entries (used to size the shards).
 MODE is :synchronized (one lock) or :sharded (SHARDS locks).
 SHARDS is the number of shards in :sharded mode (ignored otherwise)."
-  (let* ((n (if (eq mode :sharded) (%next-pow2 (max 1 shards)) 1))
+  (let* ((mode (if (and (eq mode :fast) (not *simd-available-p*))
+                   :sharded
+                   mode))
+         (n (if (member mode '(:sharded :fast)) (%next-pow2 (max 1 shards)) 1))
          (per-shard (%next-pow2 (max 8 (ceiling (max 1 size) n))))
          (test-fn (%resolve-test test))
          (table (%make-cht :mode mode :test test :test-fn test-fn
                            :shard-count n
                            :shard-mask (1- n))))
+    (when (eq mode :fast)
+      ;; :fast is the SIMD backend when the host SBCL supports it; until then
+      ;; it is the sharded chained table (same semantics, same safety).
+      (setf mode :sharded
+            (cht-mode table) :sharded))
     (let ((v (make-array n)))
       (dotimes (i n)
         (setf (aref v i) (%make-shard per-shard)))

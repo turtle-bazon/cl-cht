@@ -17,4 +17,5 @@
            #:cht-remhash
            #:cht-maphash
            #:cht-clrhash
-           #:cht-hash-table-count))
+           #:cht-hash-table-count
+           #:*simd-available-p*))
