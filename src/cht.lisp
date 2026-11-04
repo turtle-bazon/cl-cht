@@ -2,20 +2,20 @@
 
 ;;; Concurrent hash table for Common Lisp.
 ;;;
-;;; Portable: bordeaux-threads only. No implementation-specific code.
+;;; Portable: bordeaux-threads only (no implementation-specific code).
 ;;;
-;;; The table is a vector of SHARDS. Each shard owns its own bucket vector,
-;;; its own lock, and its own count. A key belongs to exactly one shard, so
-;;; shard operations never touch another shard's state and never take more
-;;; than one lock. That makes rehash safe (it happens under that shard's
-;;; lock) and lock ordering irrelevant (no two locks are ever held).
+;;; The table is a vector of SHARDS. Each shard owns a bucket vector, a
+;;; read/write lock, and a count. A key belongs to exactly one shard, so
+;;; operations never take more than one shard's lock. Reads take the read
+;;; lock and run concurrently; writes take the write lock, so the shard is
+;;; never observed half-resized. Rehash happens under the write lock.
 ;;;
-;;; Two modes:
-;;;   :synchronized — one shard, one lock (simplest, fully general)
-;;;   :sharded      — N shards, N locks (fast path, contention / N)
-;;;
-;;; Buckets are alists (chaining). No SBCL hash tables are used, so the
+;;; Buckets are alists (chaining). No CL hash tables are used, so the
 ;;; SBCL concurrent-grow bug cannot occur.
+;;;
+;;; Modes:
+;;;   :synchronized — one shard (simplest)
+;;;   :sharded      — N shards, N locks (fast path, contention / N)
 
 (defstruct (shard (:constructor %make-shard-struct))
   (lock nil)
@@ -29,6 +29,7 @@
   (test 'eql :type symbol)
   (test-fn #'eql :type function)
   (shard-count 1 :type fixnum)
+  (shard-mask 0 :type fixnum)
   (shards nil))                ; simple-vector of shards
 
 (defun %resolve-test (test)
@@ -42,10 +43,15 @@
 (defun %make-buckets (capacity)
   (make-array capacity :initial-element nil :element-type t))
 
-(defun %make-shard (test-fn capacity)
+(defun %make-shard (capacity)
   (%make-shard-struct :lock (bordeaux-threads:make-lock "cht-shard")
                       :buckets (%make-buckets capacity)
                       :capacity capacity))
+
+(defun %next-pow2 (n)
+  (let ((p 8))
+    (loop while (< p n) do (setf p (* p 2)))
+    p))
 
 (defun make-cht (&key (test 'eql) (size 64) (mode :synchronized) (shards 16))
   "Create a concurrent hash table.
@@ -54,43 +60,44 @@ TEST is one of EQ, EQL, EQUAL, EQUALP.
 SIZE is the expected number of entries (used to size the shards).
 MODE is :synchronized (one lock) or :sharded (SHARDS locks).
 SHARDS is the number of shards in :sharded mode (ignored otherwise)."
-  (let* ((n (if (eq mode :sharded) (max 1 shards) 1))
-         (per-shard (max 8 (ceiling (max 1 size) n)))
+  (let* ((n (if (eq mode :sharded) (%next-pow2 (max 1 shards)) 1))
+         (per-shard (%next-pow2 (max 8 (ceiling (max 1 size) n))))
          (test-fn (%resolve-test test))
          (table (%make-cht :mode mode :test test :test-fn test-fn
-                           :shard-count n)))
+                           :shard-count n
+                           :shard-mask (1- n))))
     (let ((v (make-array n)))
       (dotimes (i n)
-        (setf (aref v i) (%make-shard test-fn per-shard)))
+        (setf (aref v i) (%make-shard per-shard)))
       (setf (cht-shards table) v))
     table))
 
-(declaim (inline %shard-for %bucket-index))
+(declaim (inline %hash %shard-for %bucket-index))
+
+(defun %hash (key)
+  (sxhash key))
 
 (defun %shard-for (cht key)
   (let ((n (cht-shard-count cht)))
     (if (<= n 1)
         (aref (cht-shards cht) 0)
-        (aref (cht-shards cht) (mod (sxhash key) n)))))
+        (aref (cht-shards cht) (logand (sxhash key) (cht-shard-mask cht))))))
 
-(defun %bucket-index (capacity key)
-  (declare (type fixnum capacity))
-  (mod (sxhash key) capacity))
+(defun %bucket-index (capacity hash)
+  (declare (type fixnum capacity hash))
+  (logand hash (1- capacity)))
 
-(defun %shard-buckets (shard)
-  (shard-buckets shard))
-
-(defun %shard-get (shard test-fn key)
-  "Find KEY in SHARD. Returns (VALUES VALUE FOUND-P). Caller holds the lock."
+(defun %shard-get (shard test-fn key hash)
+  "Find KEY in SHARD. Returns (VALUES VALUE FOUND-P). Caller holds a lock."
   (let* ((buckets (shard-buckets shard))
-         (idx (%bucket-index (shard-capacity shard) key))
+         (idx (%bucket-index (shard-capacity shard) hash))
          (pair (assoc key (aref buckets idx) :test test-fn)))
     (if pair
         (values (cdr pair) t)
         (values nil nil))))
 
 (defun %shard-rehash (shard test-fn)
-  "Grow SHARD's bucket vector and redistribute. Caller holds the lock."
+  "Grow SHARD's bucket vector and redistribute. Caller holds the write lock."
   (let* ((old (shard-buckets shard))
          (old-cap (length old))
          (new-cap (* 2 old-cap))
@@ -98,7 +105,7 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
          (count 0))
     (dotimes (i old-cap)
       (dolist (pair (aref old i))
-        (let* ((idx (%bucket-index new-cap (car pair)))
+        (let* ((idx (%bucket-index new-cap (sxhash (car pair))))
                (chain (aref new idx)))
           (setf (aref new idx) (cons pair chain))
           (incf count))))
@@ -106,11 +113,11 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
           (shard-capacity shard) new-cap
           (shard-count shard) count)))
 
-(defun %shard-put (shard test-fn key value)
-  "Insert KEY -> VALUE. Returns VALUE. Caller holds the lock."
+(defun %shard-put (shard test-fn key value hash)
+  "Insert KEY -> VALUE. Returns VALUE. Caller holds the write lock."
   (let* ((buckets (shard-buckets shard))
          (capacity (shard-capacity shard))
-         (idx (%bucket-index capacity key))
+         (idx (%bucket-index capacity hash))
          (chain (aref buckets idx))
          (pair (assoc key chain :test test-fn)))
     (cond
@@ -120,16 +127,15 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
       (t
        (setf (aref buckets idx) (acons key value chain))
        (incf (shard-count shard))
-       ;; Grow when the chain load passes the threshold.
        (when (> (shard-count shard)
                 (floor (* capacity (shard-load-factor shard))))
          (%shard-rehash shard test-fn))
        value))))
 
-(defun %shard-rem (shard test-fn key)
-  "Remove KEY. Returns (VALUES REMOVED-P). Caller holds the lock."
+(defun %shard-rem (shard test-fn key hash)
+  "Remove KEY. Returns T when present. Caller holds the write lock."
   (let* ((buckets (shard-buckets shard))
-         (idx (%bucket-index (shard-capacity shard) key))
+         (idx (%bucket-index (shard-capacity shard) hash))
          (chain (aref buckets idx))
          (pair (assoc key chain :test test-fn)))
     (when pair
@@ -141,21 +147,24 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
 
 (defun cht-get (cht key)
   "Return (VALUES VALUE FOUND-P) for KEY."
-  (let ((shard (%shard-for cht key)))
+  (let* ((shard (%shard-for cht key))
+         (hash (sxhash key)))
     (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-get shard (cht-test-fn cht) key))))
+      (%shard-get shard (cht-test-fn cht) key hash))))
 
 (defun cht-put (cht key value)
   "Store VALUE under KEY. Returns VALUE."
-  (let ((shard (%shard-for cht key)))
+  (let* ((shard (%shard-for cht key))
+         (hash (sxhash key)))
     (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-put shard (cht-test-fn cht) key value))))
+      (%shard-put shard (cht-test-fn cht) key value hash))))
 
 (defun cht-rem (cht key)
   "Remove KEY. Returns T when it was present."
-  (let ((shard (%shard-for cht key)))
+  (let* ((shard (%shard-for cht key))
+         (hash (sxhash key)))
     (bordeaux-threads:with-lock-held ((shard-lock shard))
-      (%shard-rem shard (cht-test-fn cht) key))))
+      (%shard-rem shard (cht-test-fn cht) key hash))))
 
 (defun cht-clr (cht)
   "Remove every entry."
@@ -169,7 +178,7 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
   nil)
 
 (defun cht-count (cht)
-  "The number of entries (acquires every shard lock in turn)."
+  "The number of entries (takes each shard's read lock in turn)."
   (let ((total 0)
         (shards (cht-shards cht)))
     (dotimes (i (length shards))
@@ -181,8 +190,8 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
 (defun cht-map (function cht)
   "Call FUNCTION with KEY and VALUE for each entry.
 
-FUNCTION runs under the shard lock, so it must not call back into CHT or
-block: it exists for snapshot reads, not for arbitrary work."
+FUNCTION runs under the shard's read lock, so it must not call back into
+CHT or block."
   (let ((shards (cht-shards cht)))
     (dotimes (i (length shards))
       (let ((shard (aref shards i)))
@@ -205,19 +214,16 @@ block: it exists for snapshot reads, not for arbitrary work."
     acc))
 
 (defmacro with-cht-lock ((cht key) &body body)
-  "Run BODY under the shard lock KEY belongs to, then evaluate BODY.
+  "Run BODY under the shard lock KEY belongs to.
 
-For compound operations that must be atomic (check-then-act)."
+For compound operations that must be atomic (check-then-act). Uses the
+write lock, so a compound read-modify-write is exclusive."
   (let ((shard (gensym "SHARD")))
     `(let ((,shard (%shard-for ,cht ,key)))
        (bordeaux-threads:with-lock-held ((shard-lock ,shard))
          ,@body))))
 
-;;; ---- CL-compatible API (same call shape as GETHASH & friends) ----
-;;;
-;;; These let a call site switch from a CL hash table to a concurrent one by
-;;; changing only the constructor and the function names, with arguments in
-;;; the familiar order (KEY before TABLE).
+;;; ---- CL-compatible API ----
 
 (defun cht-gethash (key cht)
   "Like GETHASH: (VALUES VALUE PRESENT-P)."
