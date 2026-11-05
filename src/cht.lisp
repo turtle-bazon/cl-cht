@@ -115,31 +115,59 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
             (setf (cht-shards table) v))
           table))))
 
-(declaim (inline %hash %shard-for %bucket-index))
+(declaim (inline %hash %shard-for %shard-of-hash %bucket-index))
 
 (defun %hash (key)
   (sxhash key))
 
-(defun %shard-for (cht key)
+(defun %shard-of-hash (cht hash)
+  "The shard HASH belongs to."
   (let ((n (cht-shard-count cht)))
     (if (<= n 1)
         (aref (cht-shards cht) 0)
-        (aref (cht-shards cht) (logand (sxhash key) (cht-shard-mask cht))))))
+        (aref (cht-shards cht) (logand hash (cht-shard-mask cht))))))
+
+(defun %shard-for (cht key)
+  (%shard-of-hash cht (sxhash key)))
 
 (defun %bucket-index (capacity hash)
   (declare (type fixnum capacity hash))
   (logand hash (1- capacity)))
 
-(defun %shard-get (shard test-fn key hash)
+(declaim (inline %chain-find))
+(defun %chain-find (chain test key)
+  "The cons in CHAIN whose car TEST matches KEY, or NIL.
+
+Walked here rather than by ASSOC with a function object taken from the
+table: a test SBCL can see as a constant is open-coded, a function in a
+struct slot is an ordinary call per element - and this runs once per
+dispatch-table lookup, seven to ten times per request."
+  ;; IN, not ON: the bucket holds a list of (KEY . VALUE) conses, so the
+  ;; element is the pair and its CAR is the key. Iterating the list cells
+  ;; instead would compare against the pair and never match.
+  (declare (optimize (speed 3) (safety 1))
+           (type list chain))
+  (case test
+    (eq (loop for pair in chain
+              when (eq key (car pair)) return pair))
+    (eql (loop for pair in chain
+               when (eql key (car pair)) return pair))
+    (equal (loop for pair in chain
+                 when (equal key (car pair)) return pair))
+    (otherwise (assoc key chain :test (case test
+                                        (equalp #'equalp)
+                                        (t (symbol-function test)))))))
+
+(defun %shard-get (shard test key hash)
   "Find KEY in SHARD. Returns (VALUES VALUE FOUND-P). Caller holds a lock."
   (let* ((buckets (shard-buckets shard))
          (idx (%bucket-index (shard-capacity shard) hash))
-         (pair (assoc key (aref buckets idx) :test test-fn)))
+         (pair (%chain-find (aref buckets idx) test key)))
     (if pair
         (values (cdr pair) t)
         (values nil nil))))
 
-(defun %shard-rehash (shard test-fn)
+(defun %shard-rehash (shard)
   "Grow SHARD's bucket vector and redistribute. Caller holds the write lock."
   (let* ((old (shard-buckets shard))
          (old-cap (length old))
@@ -156,13 +184,13 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
           (shard-capacity shard) new-cap
           (shard-count shard) count)))
 
-(defun %shard-put (shard test-fn key value hash)
+(defun %shard-put (shard test key value hash)
   "Insert KEY -> VALUE. Returns VALUE. Caller holds the write lock."
   (let* ((buckets (shard-buckets shard))
          (capacity (shard-capacity shard))
          (idx (%bucket-index capacity hash))
          (chain (aref buckets idx))
-         (pair (assoc key chain :test test-fn)))
+         (pair (%chain-find chain test key)))
     (cond
       (pair
        (setf (cdr pair) value)
@@ -172,17 +200,26 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
        (incf (shard-count shard))
        (when (> (shard-count shard)
                 (floor (* capacity (shard-load-factor shard))))
-         (%shard-rehash shard test-fn))
+         (%shard-rehash shard))
        value))))
 
-(defun %shard-rem (shard test-fn key hash)
+(defun %shard-rem (shard test key hash)
   "Remove KEY. Returns T when present. Caller holds the write lock."
   (let* ((buckets (shard-buckets shard))
          (idx (%bucket-index (shard-capacity shard) hash))
          (chain (aref buckets idx))
-         (pair (assoc key chain :test test-fn)))
+         (pair (%chain-find chain test key)))
     (when pair
-      (setf (aref buckets idx) (remove key chain :test test-fn :key #'car))
+      (setf (aref buckets idx)
+            (case test
+              (eq (remove key chain :test #'eq :key #'car))
+              (eql (remove key chain :test #'eql :key #'car))
+              (equal (remove key chain :test #'equal :key #'car))
+              (otherwise (remove key chain
+                                 :test (case test
+                                         (equalp #'equalp)
+                                         (t (symbol-function test)))
+                                 :key #'car))))
       (decf (shard-count shard))
       t)))
 
@@ -196,27 +233,38 @@ SHARDS is the number of shards in :sharded mode (ignored otherwise)."
 
 (defun cht-get (cht key)
   "Return (VALUES VALUE FOUND-P) for KEY."
-  (let ((shard (%shard-for cht key)))
-    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
-      (if (eq (cht-backend cht) :simd)
-          (%simd-get shard (cht-test-fn cht) key (sxhash key))
-          (%shard-get shard (cht-test-fn cht) key (sxhash key))))))
+  ;; SXHASH once: %SHARD-OF-HASH and the bucket index want the same value,
+  ;; and it was computed twice for both.
+  (let* ((hash (sxhash key))
+         (shard (%shard-of-hash cht hash))
+         (simd (eq (cht-backend cht) :simd)))
+    (bordeaux-threads:with-lock-held
+        ((if simd (simd-shard-lock shard) (shard-lock shard)))
+      (if simd
+          (%simd-get shard (cht-test-fn cht) key hash)
+          (%shard-get shard (cht-test cht) key hash)))))
 
 (defun cht-put (cht key value)
   "Store VALUE under KEY. Returns VALUE."
-  (let ((shard (%shard-for cht key)))
-    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
-      (if (eq (cht-backend cht) :simd)
+  (let* ((hash (sxhash key))
+         (shard (%shard-of-hash cht hash))
+         (simd (eq (cht-backend cht) :simd)))
+    (bordeaux-threads:with-lock-held
+        ((if simd (simd-shard-lock shard) (shard-lock shard)))
+      (if simd
           (%simd-put shard (cht-test-fn cht) key value)
-          (%shard-put shard (cht-test-fn cht) key value (sxhash key))))))
+          (%shard-put shard (cht-test cht) key value hash)))))
 
 (defun cht-rem (cht key)
   "Remove KEY. Returns T when it was present."
-  (let ((shard (%shard-for cht key)))
-    (bordeaux-threads:with-lock-held ((%lock-of cht shard))
-      (if (eq (cht-backend cht) :simd)
+  (let* ((hash (sxhash key))
+         (shard (%shard-of-hash cht hash))
+         (simd (eq (cht-backend cht) :simd)))
+    (bordeaux-threads:with-lock-held
+        ((if simd (simd-shard-lock shard) (shard-lock shard)))
+      (if simd
           (%simd-rem shard (cht-test-fn cht) key)
-          (%shard-rem shard (cht-test-fn cht) key (sxhash key))))))
+          (%shard-rem shard (cht-test cht) key hash)))))
 
 (defun cht-clr (cht)
   "Remove every entry."
