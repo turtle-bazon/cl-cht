@@ -21,7 +21,7 @@
 ;;;                   AVX2/SSE2 at runtime, so a binary built on one host runs
 ;;;                   on another.
 ;;;   :auto         — :sharded (the chained table is faster for the small,
-                  high-churn connection maps; :fast/:simd remain explicit)
+;;;                   high-churn connection maps; :fast/:simd remain explicit)
 
 (defstruct (shard (:constructor %make-shard-struct))
   (lock nil)

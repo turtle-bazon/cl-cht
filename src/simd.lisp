@@ -142,7 +142,7 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
                         (return-from %simd-find-writable
                           (values (or tomb slot) nil tomb)))))))))
 
-(defun %simd-rehash (shard test)
+(defun %simd-rehash (shard)
   "Double SHARD's capacity and reinsert every live entry. Lock held."
   (let* ((old-meta (simd-shard-meta shard))
          (old-keys (simd-shard-keys shard))
@@ -187,7 +187,7 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
         (%simd-find-writable shard test key hash)
       ;; A shard full of tombstones can have no writable slot; grow and retry.
       (when (null slot)
-        (%simd-rehash shard test)
+        (%simd-rehash shard)
         (multiple-value-setq (slot found tomb)
           (%simd-find-writable shard test key hash)))
       (when found
@@ -201,7 +201,7 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
       (incf (simd-shard-count shard))
       (when (> (* 2 (+ (simd-shard-count shard) (simd-shard-tomb shard)))
                (simd-shard-capacity shard))
-        (%simd-rehash shard test))
+        (%simd-rehash shard))
       value)))
 
 (defun %simd-rem (shard test key)
@@ -230,7 +230,7 @@ Returns (VALUES SLOT FOUND-P TOMB-SLOT). Caller holds the lock."
                           (when (> (* 2 (+ (simd-shard-count shard)
                                            (simd-shard-tomb shard)))
                                    (simd-shard-capacity shard))
-                            (%simd-rehash shard test))
+                            (%simd-rehash shard))
                           (return-from %simd-rem t))
                         (setf cand (logand cand (1- cand)))))
              (when (plusp (funcall eq-mask meta pos +slot-empty+))
