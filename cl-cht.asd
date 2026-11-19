@@ -1,5 +1,5 @@
 (defsystem "cl-cht"
-  :description "Concurrent hash tables for Common Lisp: a portable chained table and a SIMD-probed SBCL/x86-64 backend with runtime AVX2/SSE2 dispatch"
+  :description "Concurrent hash tables for Common Lisp"
   :version "0.0.1.0"
   :author "turtle"
   :license "GPL-3.0-or-later"
