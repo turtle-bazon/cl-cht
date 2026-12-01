@@ -5,10 +5,10 @@
 ;;; Portable: bordeaux-threads only (no implementation-specific code).
 ;;;
 ;;; The table is a vector of SHARDS. Each shard owns a bucket vector, a
-;;; read/write lock, and a count. A key belongs to exactly one shard, so
-;;; operations never take more than one shard's lock. Reads take the read
-;;; lock and run concurrently; writes take the write lock, so the shard is
-;;; never observed half-resized. Rehash happens under the write lock.
+;;; lock, and a count. A key belongs to exactly one shard, so operations
+;;; never take more than one shard's lock. Every operation takes that
+;;; shard's mutex; different shards run concurrently, which is where the
+;;; scaling comes from. Rehash happens under the shard lock.
 ;;;
 ;;; Buckets are alists (chaining). No CL hash tables are used, so the
 ;;; SBCL concurrent-grow bug cannot occur.
