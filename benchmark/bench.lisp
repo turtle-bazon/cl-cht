@@ -424,6 +424,10 @@ median-bytes-consed).  With WARMUP, one untimed call runs first."
 (defun banner (impls)
   (format t "cl-cht benchmark~%")
   (format t "  cl-cht source: ~A~%" (asdf:system-source-directory :cl-cht))
+  (let ((cpu-features (asdf:find-system :sb-cpu-features nil)))
+    (when cpu-features
+      (format t "  sb-cpu-features: ~A~%"
+              (asdf:system-source-directory cpu-features))))
   (format t "  SBCL ~A, ~A, ~D logical CPU~:P~%"
           (lisp-implementation-version)
           (machine-type)

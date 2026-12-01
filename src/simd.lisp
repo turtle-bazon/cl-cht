@@ -51,24 +51,12 @@
     (sb-cpu-features:%sse2-load meta base)
     (sb-cpu-features:%avx2-broadcast byte))))
 
-;; Selection goes through SB-CPU-FEATURES and is evaluated per call, so a
-;; restart on a different machine (or WITH-CPU-FEATURES-DISABLED) is
-;; respected. The AVX2 clause is only compiled when the assembler emitted
-;; the VOP, which is what the SB-CPU-FEATURES-SIMD system gates on.
+;; Selection is cached by SB-CPU-FEATURES at image start (and after a
+;; feature re-probe or a WITH-CPU-FEATURES-* scope), so the selector call
+;; below is a function call and a variable read, not a feature-list scan.
 (sb-cpu-features:define-cpu-dispatch select-eq-mask
   #+sb-cpu-features-avx2 (:avx2 %eq-mask/avx2)
   (:default %eq-mask/sse2))
-
-;; Image restart can move the image to a machine with different features, and
-;; SB-EXT:*INIT-HOOKS* is a stack (later hooks run first), so re-probe
-;; explicitly before the dispatcher trusts the cached list. The dispatcher
-;; still re-evaluates per call, so WITH-CPU-FEATURES-DISABLED is respected.
-#+sbcl
-(defun refresh-simd-dispatch ()
-  (sb-cpu-features:refresh-cpu-features))
-
-#+sbcl
-(pushnew 'refresh-simd-dispatch sb-ext:*init-hooks*)
 
 (defun %high-mask (meta base)
   "Bits set for slots at BASE whose metadata byte has the high bit."

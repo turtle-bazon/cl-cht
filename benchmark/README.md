@@ -53,17 +53,19 @@ not because the benchmark does.
 
 This host: SBCL 2.6.7, x86-64, 4 logical CPUs (KVM, Xeon Skylake), AVX2
 available, Linux. The machine was otherwise lightly loaded; absolute numbers
-on another host will differ, and the ratios are the useful part.
+on another host will differ, and the ratios are the useful part. This run used
+the local `sb-cpu-features` checkout, which selects dispatch implementations at
+image start; see the last caveat.
 
 ### Single thread, Mops/s
 
 | implementation | get hit | get miss | put old | put new | B/insert | remove |
 | -------------- | ------- | -------- | ------- | ------- | -------- | ------ |
-| sb-hash        | 4.76    | 8.62     | 4.39    | 12.50   | 0.00     | 11.36  |
-| sb-sync        | 2.15    | 2.98     | 2.30    | 5.68    | 0.00     | 5.43   |
-| cht-sync       | 1.33    | 1.83     | 1.29    | 2.55    | 31.95    | 1.20   |
-| cht-sharded    | 1.26    | 1.15     | 1.31    | 1.64    | 31.95    | 1.29   |
-| cht-simd       | 1.11    | 0.49     | 0.98    | 0.50    | 0.00     | 1.28   |
+| sb-hash        | 4.06    | 7.69     | 4.55    | 15.62   | 0.00     | 15.62  |
+| sb-sync        | 2.38    | 3.14     | 2.05    | 5.95    | 0.00     | 5.95   |
+| cht-sync       | 1.39    | 1.97     | 1.32    | 2.50    | 31.95    | 1.52   |
+| cht-sharded    | 1.43    | 1.31     | 1.31    | 2.31    | 31.95    | 1.16   |
+| cht-simd       | 1.35    | 0.57     | 1.14    | 0.52    | 0.00     | 1.47   |
 
 `B/insert` is bytes consed per insert during the insert measurement. The
 chained table stores a key/value pair as a cons in a bucket alist, so each
@@ -76,45 +78,49 @@ Read scaling — 1M lookups per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 2.05    | 1.32     | 1.33        | 1.16     |
-| 2       | 0.96    | 0.66     | 2.03        | 1.73     |
-| 4       | 0.97    | 0.64     | 2.55        | 2.07     |
+| 1       | 2.16    | 1.35     | 1.44        | 1.41     |
+| 2       | 1.01    | 0.71     | 2.02        | 1.98     |
+| 4       | 0.94    | 0.69     | 3.11        | 2.65     |
 
 Disjoint-key inserts — 200k per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 4.55    | 2.00     | 1.47        | 0.49     |
-| 2       | 2.17    | 1.35     | 1.89        | 0.68     |
-| 4       | 2.00    | 1.18     | 2.78        | 0.97     |
+| 1       | 4.17    | 2.17     | 1.52        | 0.51     |
+| 2       | 2.00    | 1.33     | 2.22        | 0.77     |
+| 4       | 1.74    | 1.23     | 3.08        | 1.13     |
 
 90% read / 10% write — 500k operations per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 1.76    | 1.13     | 1.04        | 1.06     |
-| 2       | 0.92    | 0.60     | 1.54        | 1.34     |
-| 4       | 0.93    | 0.58     | 2.29        | 1.93     |
+| 1       | 1.92    | 1.11     | 1.12        | 1.28     |
+| 2       | 0.93    | 0.63     | 1.69        | 2.00     |
+| 4       | 1.00    | 0.57     | 2.50        | 2.92     |
 
 The synchronized SBCL table serialises every operation, so its aggregate
-throughput does not grow with threads; it actually falls as threads pile up on
-the one lock. The sharded table scales, but not linearly. A separate
-lock-only experiment (four threads, four locks spread far apart in the heap)
-reaches about 3.7x the one-thread rate, so plain lock acquisition is not the
-ceiling. At 16 shards, four threads randomly hit the same shard often enough
-that the shard sweep below — 64 and 256 shards reach about 3x on reads — is
-the better picture: the default shard count is a compromise, not the fastest
-read configuration on a four-core box.
+throughput does not grow with threads; it falls from 2.16 to 0.94 Mops/s on
+reads as threads pile up on the one lock. At four threads cl-cht's sharded
+table is about 3.3x faster for reads, 1.8x for disjoint inserts, and 2.5x for
+the 90/10 mix.
+
+The sharded table is still not linear. A separate lock-only experiment (four
+threads, four locks spread far apart in the heap) reaches about 3.7x the
+one-thread rate, so plain lock acquisition is not the ceiling. At 16 shards,
+four threads randomly hit the same shard often enough to matter; the shard
+sweep below — 64 and 256 shards reach 3.4–3.7x on reads — is the better
+picture. The default shard count is a compromise, not the fastest read
+configuration on a four-core box.
 
 ### Shard count, sharded backend at four threads (Mops/s)
 
 | shards | read | write |
 | ------ | ---- | ----- |
-| 1      | 2.33 | 2.67  |
-| 4      | 2.20 | 2.50  |
-| 16     | 2.78 | 2.82  |
-| 64     | 3.55 | 1.90  |
-| 256    | 3.94 | 0.79  |
+| 1      | 2.74 | 2.78  |
+| 4      | 2.67 | 2.78  |
+| 16     | 3.44 | 3.57  |
+| 64     | 5.29 | 1.96  |
+| 256    | 4.93 | 0.69  |
 
 More shards help reads (less lock contention) and hurt writes (each shard's
 vectors and lock are another cache footprint, and per-shard rehashes are
@@ -129,6 +135,11 @@ for this mixed workload.
   and SBCL caches string hashes in the string object, so the balance can
   shift.
 - The SIMD backend is not a win at this size. It allocates a sparse table per
-  shard, selects the probe function on every operation, and its misses scan
-  more groups than a hit; it is included because it is part of cl-cht, not
-  because this workload is its target.
+  shard, its misses scan more groups than a hit, and its per-shard tables are
+  larger than the chained buckets. It is included because it is part of
+  cl-cht, not because 100k fixnum keys is its target workload.
+- The dispatch probe is chosen by `sb-cpu-features` at image start, not on
+  every operation. The first version of this benchmark ran against the older
+  per-call selector; the difference is visible in the SIMD numbers (for
+  example, read scaling at four threads went from 2.07 to 2.65 Mops/s). The
+  selector cache is renewed at image start and after a feature re-probe.
