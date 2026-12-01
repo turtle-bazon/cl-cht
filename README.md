@@ -49,10 +49,6 @@ for code that prefers explicit functions. `with-cht-lock ((cht key) ...)`
 holds the shard lock for KEY around a compound operation, and
 `*simd-available-p*` says whether the SIMD backend can run in this image.
 
-## Dependencies
-
-`bordeaux-threads`, and `sb-cpu-features` on SBCL/x86-64 for the SIMD backend.
-
 ## License
 
 GPL-3.0-or-later.
