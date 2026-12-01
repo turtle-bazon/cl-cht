@@ -1,0 +1,9 @@
+# Generated, never part of the project:
+^.*\.fasl$
+^.*\.so$
+^.*\.dx64fsl$
+^.*\.lx64fsl$
+^_build/
+^system-index\.txt$
+.*\.orig$
+.*\.swp$
