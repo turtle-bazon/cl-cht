@@ -61,11 +61,11 @@ dispatch implementations at image start; see the last caveat.
 
 | implementation | get hit | get miss | put old | put new | B/insert | remove |
 | -------------- | ------- | -------- | ------- | ------- | -------- | ------ |
-| sb-hash        | 4.06    | 7.69     | 4.55    | 15.62   | 0.00     | 15.62  |
-| sb-sync        | 2.38    | 3.14     | 2.05    | 5.95    | 0.00     | 5.95   |
-| cht-sync       | 1.39    | 1.97     | 1.32    | 2.50    | 31.95    | 1.52   |
-| cht-sharded    | 1.43    | 1.31     | 1.31    | 2.31    | 31.95    | 1.16   |
-| cht-simd       | 1.35    | 0.57     | 1.14    | 0.52    | 0.00     | 1.47   |
+| sb-hash        | 4.35    | 7.04     | 4.10    | 11.36   | 0.00     | 13.89  |
+| sb-sync        | 2.30    | 3.97     | 2.15    | 5.00    | 0.00     | 5.00   |
+| cht-sync       | 1.39    | 2.04     | 1.38    | 2.31    | 31.95    | 1.58   |
+| cht-sharded    | 1.42    | 1.34     | 1.35    | 2.19    | 31.95    | 1.36   |
+| cht-simd       | 1.42    | 0.61     | 1.32    | 0.57    | 0.00     | 1.54   |
 
 `B/insert` is bytes consed per insert during the insert measurement. The
 chained table stores a key/value pair as a cons in a bucket alist, so each
@@ -78,37 +78,37 @@ Read scaling — 1M lookups per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 2.16    | 1.35     | 1.44        | 1.41     |
-| 2       | 1.01    | 0.71     | 2.02        | 1.98     |
-| 4       | 0.94    | 0.69     | 3.11        | 2.65     |
+| 1       | 2.17    | 1.45     | 1.40        | 1.34     |
+| 2       | 1.02    | 0.67     | 1.82        | 1.80     |
+| 4       | 1.14    | 0.71     | 3.29        | 2.73     |
 
 Disjoint-key inserts — 200k per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 4.17    | 2.17     | 1.52        | 0.51     |
-| 2       | 2.00    | 1.33     | 2.22        | 0.77     |
-| 4       | 1.74    | 1.23     | 3.08        | 1.13     |
+| 1       | 4.55    | 2.38     | 1.52        | 0.49     |
+| 2       | 2.13    | 1.30     | 2.38        | 0.80     |
+| 4       | 1.77    | 1.29     | 2.94        | 1.27     |
 
 90% read / 10% write — 500k operations per thread:
 
 | threads | sb-sync | cht-sync | cht-sharded | cht-simd |
 | ------- | ------- | -------- | ----------- | -------- |
-| 1       | 1.92    | 1.11     | 1.12        | 1.28     |
-| 2       | 0.93    | 0.63     | 1.69        | 2.00     |
-| 4       | 1.00    | 0.57     | 2.50        | 2.92     |
+| 1       | 2.08    | 1.32     | 1.19        | 1.25     |
+| 2       | 0.94    | 0.62     | 1.95        | 1.67     |
+| 4       | 0.98    | 0.64     | 2.51        | 3.11     |
 
 The synchronized SBCL table serialises every operation, so its aggregate
-throughput does not grow with threads; it falls from 2.16 to 0.94 Mops/s on
+throughput does not grow with threads; it falls from 2.17 to 1.14 Mops/s on
 reads as threads pile up on the one lock. At four threads cl-cht's sharded
-table is about 3.3x faster for reads, 1.8x for disjoint inserts, and 2.5x for
+table is about 2.9x faster for reads, 1.7x for disjoint inserts, and 2.6x for
 the 90/10 mix.
 
 The sharded table is still not linear. A separate lock-only experiment (four
 threads, four locks spread far apart in the heap) reaches about 3.7x the
 one-thread rate, so plain lock acquisition is not the ceiling. At 16 shards,
 four threads randomly hit the same shard often enough to matter; the shard
-sweep below — 64 and 256 shards reach 3.4–3.7x on reads — is the better
+sweep below — 64 and 256 shards reach about 2.9x on reads — is the better
 picture. The default shard count is a compromise, not the fastest read
 configuration on a four-core box.
 
@@ -116,11 +116,11 @@ configuration on a four-core box.
 
 | shards | read | write |
 | ------ | ---- | ----- |
-| 1      | 2.74 | 2.78  |
-| 4      | 2.67 | 2.78  |
-| 16     | 3.44 | 3.57  |
-| 64     | 5.29 | 1.96  |
-| 256    | 4.93 | 0.69  |
+| 1      | 1.93 | 2.30  |
+| 4      | 2.32 | 2.33  |
+| 16     | 2.70 | 2.74  |
+| 64     | 4.00 | 2.02  |
+| 256    | 4.10 | 0.80  |
 
 More shards help reads (less lock contention) and hurt writes (each shard's
 vectors and lock are another cache footprint, and per-shard rehashes are
@@ -141,5 +141,5 @@ for this mixed workload.
 - The dispatch probe is chosen by `sb-cpu-features` at image start, not on
   every operation. The first version of this benchmark ran against the older
   per-call selector; the difference is visible in the SIMD numbers (for
-  example, read scaling at four threads went from 2.07 to 2.65 Mops/s). The
+  example, read scaling at four threads went from 2.07 to 2.73 Mops/s). The
   selector cache is renewed at image start and after a feature re-probe.
