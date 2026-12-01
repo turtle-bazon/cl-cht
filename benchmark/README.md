@@ -54,8 +54,8 @@ not because the benchmark does.
 This host: SBCL 2.6.7, x86-64, 4 logical CPUs (KVM, Xeon Skylake), AVX2
 available, Linux. The machine was otherwise lightly loaded; absolute numbers
 on another host will differ, and the ratios are the useful part. This run used
-the local `sb-cpu-features` checkout, which selects dispatch implementations at
-image start; see the last caveat.
+the local `sb-cpu-features` checkout at rev `12 c1a9fad05354`, which selects
+dispatch implementations at image start; see the last caveat.
 
 ### Single thread, Mops/s
 
