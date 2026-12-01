@@ -10,9 +10,9 @@ the allocation counter are SBCL features.
 
 The runner loads quicklisp (for bordeaux-threads), loads cl-cht from this
 checkout, and prints Markdown tables. Set `QUICKLISP_SETUP` if setup.lisp is
-not at `~/quicklisp/setup.lisp`, and `SBCL_DYNAMIC_SPACE` is not used here:
-the runner allocates 2 GB because a cold compile through quicklisp needs it,
-not because the benchmark does.
+not at `~/quicklisp/setup.lisp`. It uses SBCL's default heap: cl-cht does not
+depend on ironclad-unsafe, whose cold compile is the dependency here that
+needs a larger one.
 
 ## Method
 
