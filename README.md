@@ -49,6 +49,13 @@ for code that prefers explicit functions. `with-cht-lock ((cht key) ...)`
 holds the shard lock for KEY around a compound operation, and
 `*simd-available-p*` says whether the SIMD backend can run in this image.
 
+## Benchmark
+
+`benchmark/` compares cl-cht with SBCL's plain and `:synchronized` hash
+tables: single-threaded get/put/remove, read and write scaling on four
+threads, a read/write mix, and a shard-count sweep. Run `benchmark/run.sh`;
+`benchmark/README.md` has the method and one host's results.
+
 ## License
 
 GPL-3.0-or-later.
