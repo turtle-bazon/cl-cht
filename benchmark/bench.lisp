@@ -6,7 +6,7 @@
 ;;;;
 ;;;; Usage from the repository root:
 ;;;;
-;;;;   benchmark/run.sh
+;;;;   sh benchmark/run.sh
 ;;;;
 ;;;; or, with quicklisp already loaded:
 ;;;;

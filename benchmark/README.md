@@ -5,10 +5,11 @@ Compares cl-cht with SBCL's built-in hash tables, including
 the allocation counter are SBCL features.
 
 ```
-./benchmark/run.sh
+sh benchmark/run.sh
 ```
 
-The runner loads quicklisp (for bordeaux-threads), loads cl-cht from this
+`sh` works whether the file kept its executable bit or not; quicklisp's
+extractor does not preserve it. The runner loads quicklisp (for bordeaux-threads), loads cl-cht from this
 checkout, and prints Markdown tables. Set `QUICKLISP_SETUP` if setup.lisp is
 not at `~/quicklisp/setup.lisp`. It uses SBCL's default heap: cl-cht does not
 depend on ironclad-unsafe, whose cold compile is the dependency here that

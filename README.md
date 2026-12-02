@@ -53,7 +53,7 @@ holds the shard lock for KEY around a compound operation, and
 
 `benchmark/` compares cl-cht with SBCL's plain and `:synchronized` hash
 tables: single-threaded get/put/remove, read and write scaling on four
-threads, a read/write mix, and a shard-count sweep. Run `benchmark/run.sh`;
+threads, a read/write mix, and a shard-count sweep. Run `sh benchmark/run.sh`;
 `benchmark/README.md` has the method and one host's results.
 
 ## License
