@@ -1,3 +1,8 @@
+;;;; The sharded table design follows concurrent-hash-tables
+;;;; (https://github.com/no-defun-allowed/concurrent-hash-tables),
+;;;; Copyright 2020 The Cooperative of Applied Language.
+;;;; BSD-2-Clause; see LICENSE-CONCURRENT-HASH-TABLES.
+
 (in-package #:cl-cht)
 
 ;;; Concurrent hash table for Common Lisp.
