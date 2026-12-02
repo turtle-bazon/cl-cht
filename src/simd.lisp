@@ -1,3 +1,9 @@
+;;;; Derived from 42nd-at-threadmill
+;;;; (https://github.com/telekons/42nd-at-threadmill),
+;;;; Copyright 2021 Hayley Patton.  BSD-2-Clause; see
+;;;; LICENSE-42ND-AT-THREADMILL.
+;;;; Upstream: Code/x86-64/sse-metadata.lisp and Code/x86-64/avx2-metadata.lisp
+
 (in-package #:cl-cht)
 
 ;;; SIMD-probed open-addressing hash table.

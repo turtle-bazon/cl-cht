@@ -1,0 +1,47 @@
+Third-party notice: 42nd-at-threadmill
+======================================
+
+Parts of this project are derived from 42nd-at-threadmill:
+
+    https://github.com/telekons/42nd-at-threadmill
+
+    Copyright 2021 Hayley Patton
+
+Those parts are distributed under the BSD 2-Clause license below.  The rest
+of the project is GPL-3.0-or-later.  BSD-2-Clause is compatible with
+GPL-3.0-or-later; this notice and the license text are retained as the BSD
+license requires.
+
+Files in this project that are derived from 42nd-at-threadmill:
+
+  src/simd.lisp       (metadata probing and layout derived from
+                       Code/x86-64/sse-metadata.lisp,
+                       Code/x86-64/avx2-metadata.lisp and
+                       Code/hash-table.lisp)
+  src/layout.lisp     (constants and shard layout derived from the same)
+
+BSD 2-Clause License
+--------------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

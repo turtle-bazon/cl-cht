@@ -62,4 +62,9 @@ has the method and one host's results.
 
 ## License
 
-GPL-3.0-or-later.
+GPL-3.0-or-later, except the files listed in
+`LICENSE-42ND-AT-THREADMILL`, which are BSD-2-Clause (Copyright 2021 Hayley
+Patton). BSD-2-Clause is compatible with GPLv3, and the BSD notice is retained
+as required. The metadata-probing layout comes from 42nd-at-threadmill; the
+broader design follows Cliff Click's NonBlockingHashMap and Abseil's
+flat_hash_map, as credited by that project.
