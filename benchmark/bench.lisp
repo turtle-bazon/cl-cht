@@ -1,28 +1,26 @@
-;;;; cl-cht benchmark: concurrent hash tables against SBCL's
-;;;; :synchronized hash tables.
+;;;; cl-cht benchmark: concurrent hash tables against the implementation's
+;;;; own thread-safe table and against a portable mutex around a plain table.
 ;;;;
-;;;; Runs on SBCL only, because the comparison depends on
-;;;; (MAKE-HASH-TABLE :SYNCHRONIZED T) and on SBCL's allocation counter.
+;;;; Runs on SBCL (:synchronized), CCL (:lock-free) and ECL (:synchronized),
+;;;; with the portable chained backend; :simd is measured only where cl-cht
+;;;; can run it (SBCL/x86-64).
 ;;;;
 ;;;; Usage from the repository root:
 ;;;;
 ;;;;   sh benchmark/run.sh
-;;;;
-;;;; or, with quicklisp already loaded:
-;;;;
-;;;;   sbcl --dynamic-space-size 2048 --load ~/quicklisp/setup.lisp \
-;;;;        --load benchmark/bench.lisp
+;;;;   LISP=ecl sh benchmark/run.sh
+;;;;   LISP=/home/turtle/ccl/lx86cl64 sh benchmark/run.sh
 ;;;;
 ;;;; Every measurement is wall-clock over three repetitions; the table
 ;;;; reports the median.  A full GC runs before each timed region and the
-;;;; bytes consed during it are recorded.  Operations go through a function
-;;;; slot for every implementation, so no one is charged or credited for the
-;;;; call shape.
+;;;; bytes consed during it are recorded where the implementation exposes a
+;;;; counter (SBCL).  Operations go through a function slot for every
+;;;; implementation, so no one is charged or credited for the call shape.
 
 (require :asdf)
 
-#-sbcl
-(error "This benchmark needs SBCL: it compares against SBCL's synchronized hash tables.")
+#-(or sbcl ccl ecl)
+(error "This benchmark supports SBCL, CCL and ECL.")
 
 (asdf:load-asd (merge-pathnames "../cl-cht.asd" *load-truename*))
 (asdf:load-system :cl-cht)
@@ -38,13 +36,15 @@
   "Entries in the pre-populated tables.")
 (defparameter *single-ops* 2000000
   "Lookups or updates in one single-threaded measurement.")
-(defparameter *read-ops* 1000000
-  "Lookups per thread in a read-scaling measurement.")
-(defparameter *write-ops* 200000
+(defparameter *read-ops* #+ecl 200000 #-ecl 1000000
+  "Lookups per thread in a read-scaling measurement.  ECL's mutex
+contention is expensive enough that the default would take tens of
+minutes at four threads.")
+(defparameter *write-ops* #+ecl 50000 #-ecl 200000
   "Inserts per thread in a write-scaling measurement.")
-(defparameter *mixed-ops* 500000
+(defparameter *mixed-ops* #+ecl 100000 #-ecl 500000
   "Operations per thread in the 90% read / 10% write measurement.")
-(defparameter *reps* 3)
+(defparameter *reps* #+ecl 2 #-ecl 3)
 (defparameter *write-rounds* 5
   "Fresh tables per insert/remove measurement.  A 100k insert takes only a
 few milliseconds, close to the 1 ms clock tick; five rounds keep the timing
@@ -62,18 +62,66 @@ well above the resolution without changing per-operation cost.")
   (put nil :type function)
   (rem nil :type function))
 
-(defun sb-bench (name &key synchronized)
+(defun plain-bench ()
+  "The implementation's ordinary hash table. Not safe for concurrent
+writers; single-thread reference only."
   (make-bench
-   :name name
-   :thread-safe-p (not (null synchronized))
-   :make (if synchronized
-              (lambda (size)
-                (make-hash-table :test 'eql :size size :synchronized t))
-              (lambda (size)
-                (make-hash-table :test 'eql :size size)))
+   :name "plain"
+   :thread-safe-p nil
+   :make (lambda (size) (make-hash-table :test 'eql :size size))
    :get (lambda (table key) (gethash key table))
    :put (lambda (table key value) (setf (gethash key table) value))
    :rem (lambda (table key) (remhash key table))))
+
+(defun builtin-table-name ()
+  #+sbcl "sb-sync" #+ccl "ccl-lock-free" #+ecl "ecl-sync")
+
+(defun make-builtin-table (size)
+  #+sbcl (make-hash-table :test 'eql :size size :synchronized t)
+  #+ccl (make-hash-table :test 'eql :size size :lock-free t)
+  #+ecl (make-hash-table :test 'eql :size size :synchronized t))
+
+(defparameter *builtin-usable-p*
+  #-ecl t
+  #+ecl nil
+  "ECL 21.2.1's :SYNCHRONIZED table signals \"Thread already owns this
+lock\" while rehashing and under concurrent writers, so it is not a usable
+baseline; ECL runs get the portable LOCKED table instead.")
+
+(defun builtin-bench ()
+  (make-bench
+   :name (builtin-table-name)
+   :thread-safe-p t
+   :make (lambda (size) (make-builtin-table size))
+   :get (lambda (table key) (gethash key table))
+   :put (lambda (table key value) (setf (gethash key table) value))
+   :rem (lambda (table key) (remhash key table))))
+
+;;; The portable baseline: a plain table and one mutex, the thing people
+;;; write when the implementation offers no thread-safe table.
+
+(defstruct (locked-table (:constructor %make-locked-table))
+  table lock)
+
+(defun make-locked-table (size)
+  (%make-locked-table
+   :table (make-hash-table :test 'eql :size size)
+   :lock (bordeaux-threads:make-lock "cl-cht-bench-table")))
+
+(defun locked-bench ()
+  (make-bench
+   :name "locked"
+   :thread-safe-p t
+   :make #'make-locked-table
+   :get (lambda (lt key)
+          (bordeaux-threads:with-lock-held ((locked-table-lock lt))
+            (gethash key (locked-table-table lt))))
+   :put (lambda (lt key value)
+          (bordeaux-threads:with-lock-held ((locked-table-lock lt))
+            (setf (gethash key (locked-table-table lt)) value)))
+   :rem (lambda (lt key)
+          (bordeaux-threads:with-lock-held ((locked-table-lock lt))
+            (remhash key (locked-table-table lt))))))
 
 (defun cht-bench (name mode &key (shards 16))
   (make-bench
@@ -120,12 +168,27 @@ well above the resolution without changing per-operation cost.")
                   :test #'=)))
     (sort counts #'<)))
 
+(defun full-gc ()
+  #+sbcl (sb-ext:gc :full t)
+  #+ccl (ccl:gc)
+  #+ecl (ext:gc))
+
+(defparameter *consed-supported-p*
+  #+sbcl t
+  #-sbcl nil)
+
+(defun bytes-consed ()
+  #+sbcl (sb-ext:get-bytes-consed)
+  #-sbcl nil)
+
 (defun avx2-p ()
+  #+sbcl
   (and (find-package :sb-cpu-features)
        (let ((var (find-symbol "AVX2-SUPPORTED" :sb-cpu-features)))
          ;; AVX2-SUPPORTED is an alien variable (a symbol macro), so EVAL is
          ;; the portable way to read it from here.
-         (and var (ignore-errors (plusp (eval var)))))))
+         (and var (ignore-errors (plusp (eval var))))))
+  #-sbcl nil)
 
 ;;; A deterministic access pattern: an LCG over the key space.  Precomputing
 ;;; it keeps the timed loop to one array read and one LOGAND, and every
@@ -168,15 +231,15 @@ Returns (values wall-seconds bytes-consed)."
                :name (format nil "cl-cht-bench-~D" i)))))
     (dotimes (i n)
       (bordeaux-threads:wait-on-semaphore ready))
-    (sb-ext:gc :full t)
     (let ((start (get-internal-real-time))
-          (consed-at-start (sb-ext:get-bytes-consed)))
+          (consed-at-start (and *consed-supported-p* (bytes-consed))))
       (dotimes (i n)
         (bordeaux-threads:signal-semaphore go))
       (dotimes (i n)
         (bordeaux-threads:join-thread (aref threads i)))
       (let ((seconds (seconds-since start))
-            (consed (- (sb-ext:get-bytes-consed) consed-at-start)))
+            (consed (and *consed-supported-p*
+                         (- (bytes-consed) consed-at-start))))
         (dotimes (i n)
           (when (aref errors i)
             (error (aref errors i))))
@@ -191,13 +254,17 @@ median-bytes-consed).  With WARMUP, one untimed call runs first."
         (allocs nil))
     (dotimes (rep *reps*)
       (let ((state (funcall setup)))
-        (sb-ext:gc :full t)
+        (full-gc)
         (let ((start (get-internal-real-time))
-              (consed-at-start (sb-ext:get-bytes-consed)))
+              (consed-at-start (and *consed-supported-p* (bytes-consed))))
           (funcall thunk state)
           (push (seconds-since start) times)
-          (push (- (sb-ext:get-bytes-consed) consed-at-start) allocs))))
-    (values (median times) (median allocs))))
+          (push (if *consed-supported-p*
+                    (- (bytes-consed) consed-at-start)
+                    0)
+                allocs))))
+    (values (median times)
+            (and *consed-supported-p* (median allocs)))))
 
 (defun measure-parallel (setup thunk threads &key warmup)
   (when warmup
@@ -206,11 +273,15 @@ median-bytes-consed).  With WARMUP, one untimed call runs first."
         (allocs nil))
     (dotimes (rep *reps*)
       (let ((state (funcall setup)))
+        ;; Collect before creating the workers: ECL's GC can spin when
+        ;; worker threads are parked on a semaphore.
+        (full-gc)
         (multiple-value-bind (seconds consed)
             (run-threads threads state thunk)
           (push seconds times)
-          (push consed allocs))))
-    (values (median times) (median allocs))))
+          (push (if *consed-supported-p* consed 0) allocs))))
+    (values (median times)
+            (and *consed-supported-p* (median allocs)))))
 
 ;;; -------------------------------------------------------------- workloads
 
@@ -366,8 +437,9 @@ median-bytes-consed).  With WARMUP, one untimed call runs first."
                                (mops *single-ops* put-old-seconds))
                               (format-number
                                (mops inserts put-new-seconds))
-                              (format-number
-                               (/ put-new-consed inserts))
+                              (if put-new-consed
+                                  (format-number (/ put-new-consed inserts))
+                                  "n/a")
                               (format-number
                                (mops inserts rem-seconds)))
                         rows))))))))
@@ -423,25 +495,33 @@ median-bytes-consed).  With WARMUP, one untimed call runs first."
 
 (defun banner (impls)
   (format t "cl-cht benchmark~%")
+  (format t "  ~A ~A, ~D logical CPU~:P~%"
+          (lisp-implementation-type)
+          (lisp-implementation-version)
+          (cpu-count))
   (format t "  cl-cht source: ~A~%" (asdf:system-source-directory :cl-cht))
+  #+sbcl
   (let ((cpu-features (asdf:find-system :sb-cpu-features nil)))
     (when cpu-features
       (format t "  sb-cpu-features: ~A~%"
-              (asdf:system-source-directory cpu-features))))
-  (format t "  SBCL ~A, ~A, ~D logical CPU~:P~%"
-          (lisp-implementation-version)
-          (machine-type)
-          (cpu-count))
-  (format t "  AVX2: ~:[no~;yes~], cl-cht SIMD backend: ~:[no~;yes~]~%"
-          (avx2-p) cl-cht:*simd-available-p*)
+              (asdf:system-source-directory cpu-features)))
+    (format t "  AVX2: ~:[no~;yes~]~%" (avx2-p)))
+  (format t "  cl-cht SIMD backend: ~:[no~;yes~]~%"
+          cl-cht:*simd-available-p*)
+  (format t "  built-in thread-safe table: ~A~%"
+          (if *builtin-usable-p*
+              (builtin-table-name)
+              "excluded (broken on this implementation)"))
   (format t "  implementations: ~{~A~^, ~}~%"
           (mapcar #'bench-name impls)))
 
 (defun main ()
   (let ((impls
           (remove nil
-                  (list (sb-bench "sb-hash" :synchronized nil)
-                        (sb-bench "sb-sync" :synchronized t)
+                  (list (plain-bench)
+                        (when *builtin-usable-p*
+                          (builtin-bench))
+                        (locked-bench)
                         (cht-bench "cht-sync" :synchronized)
                         (cht-bench "cht-sharded" :sharded :shards 16)
                         (when cl-cht:*simd-available-p*

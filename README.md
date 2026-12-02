@@ -38,8 +38,10 @@ to `:sharded`.
 (cl-cht:cht-remhash "token" *sessions*)
 ```
 
-`make-cht` takes `:test` (EQ, EQL, EQUAL, EQUALP), `:size` (expected entry
-count), `:mode` and `:shards`.
+`make-cht` takes `:test` (EQ, EQL, EQUAL), `:size` (expected entry count),
+`:mode` and `:shards`. EQUALP is rejected: `sxhash` is consistent with
+`equal`, not `equalp`, so 1/2 and 0.5 would hash to different buckets despite
+being `equalp`. Normalize such keys before inserting.
 
 `cht-gethash`, `cht-remhash`, `cht-maphash`, `cht-clrhash` and
 `cht-hash-table-count` mirror the standard names and work with `setf`.
@@ -51,10 +53,12 @@ holds the shard lock for KEY around a compound operation, and
 
 ## Benchmark
 
-`benchmark/` compares cl-cht with SBCL's plain and `:synchronized` hash
-tables: single-threaded get/put/remove, read and write scaling on four
-threads, a read/write mix, and a shard-count sweep. Run `sh benchmark/run.sh`;
-`benchmark/README.md` has the method and one host's results.
+`benchmark/` compares cl-cht with each implementation's own thread-safe
+table (SBCL `:synchronized`, CCL `:lock-free`, ECL `:synchronized`) and a
+portable mutex baseline: single-threaded get/put/remove, read and write
+scaling on four threads, a read/write mix, and a shard-count sweep. Run
+`sh benchmark/run.sh`, or `LISP=ecl sh benchmark/run.sh`; `benchmark/README.md`
+has the method and one host's results.
 
 ## License
 

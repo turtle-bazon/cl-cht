@@ -53,8 +53,12 @@ intrinsics loaded from SB-CPU-FEATURES.")
     (eq #'eq)
     (eql #'eql)
     (equal #'equal)
-    (equalp #'equalp)
-    (t (error "cl-cht: unsupported test ~S (use EQ, EQL, EQUAL, EQUALP)" test))))
+    (equalp
+     (error "cl-cht: EQUALP is not supported: SXHASH is consistent with ~
+             EQUAL, not EQUALP. 1/2 and 0.5 are EQUALP but hash to different ~
+             values, so a key stored as one would be missed as the other. Use ~
+             EQUAL, or normalize keys before inserting."))
+    (t (error "cl-cht: unsupported test ~S (use EQ, EQL or EQUAL)" test))))
 
 (defun %make-buckets (capacity)
   (make-array capacity :initial-element nil :element-type t))
@@ -72,7 +76,8 @@ intrinsics loaded from SB-CPU-FEATURES.")
 (defun make-cht (&key (test 'eql) (size 64) (mode :auto) (shards 16))
   "Create a concurrent hash table.
 
-TEST is one of EQ, EQL, EQUAL, EQUALP.
+TEST is one of EQ, EQL, EQUAL.  EQUALP is rejected: SXHASH is not
+consistent with EQUALP (1/2 and 0.5 are EQUALP but hash differently).
 SIZE is the expected number of entries (used to size the shards).
 MODE is:
   :auto         — :sharded (the chained table is faster for the small,
@@ -154,9 +159,7 @@ dispatch-table lookup, seven to ten times per request."
                when (eql key (car pair)) return pair))
     (equal (loop for pair in chain
                  when (equal key (car pair)) return pair))
-    (otherwise (assoc key chain :test (case test
-                                        (equalp #'equalp)
-                                        (t (symbol-function test)))))))
+    (otherwise (assoc key chain :test (symbol-function test)))))
 
 (defun %shard-get (shard test key hash)
   "Find KEY in SHARD. Returns (VALUES VALUE FOUND-P). Caller holds a lock."
@@ -216,9 +219,7 @@ dispatch-table lookup, seven to ten times per request."
               (eql (remove key chain :test #'eql :key #'car))
               (equal (remove key chain :test #'equal :key #'car))
               (otherwise (remove key chain
-                                 :test (case test
-                                         (equalp #'equalp)
-                                         (t (symbol-function test)))
+                                 :test (symbol-function test)
                                  :key #'car))))
       (decf (shard-count shard))
       t)))

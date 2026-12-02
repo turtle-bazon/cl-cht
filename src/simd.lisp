@@ -16,19 +16,6 @@
 ;;; it. Writes take the shard lock, and so do reads, because a resize swaps
 ;;; the three vectors together.
 
-(defconstant +simd-group+ 16)
-(defconstant +slot-empty+ #x80)
-(defconstant +slot-tomb+ #xfe)
-
-(defstruct (simd-shard (:constructor %make-simd-shard-struct))
-  (lock nil)
-  (meta nil)                ; (simple-array (unsigned-byte 8) (*))
-  (keys nil)                ; simple-vector
-  (vals nil)                ; simple-vector
-  (capacity 16 :type fixnum)
-  (count 0 :type fixnum)
-  (tomb 0 :type fixnum))
-
 (declaim (inline %h2 %group-base))
 (defun %h2 (hash)
   (logand hash #x7f))

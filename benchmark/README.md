@@ -1,152 +1,221 @@
 # cl-cht benchmark
 
-Compares cl-cht with SBCL's built-in hash tables, including
-`(make-hash-table :synchronized t)`. SBCL only: the synchronized table and
-the allocation counter are SBCL features.
+Compares cl-cht with the implementation's own thread-safe hash table and with
+the portable alternative: one mutex around a plain table. Runs on SBCL, CCL
+and ECL.
 
 ```
 sh benchmark/run.sh
+LISP=ecl sh benchmark/run.sh
+LISP=/home/turtle/ccl/lx86cl64 sh benchmark/run.sh
 ```
 
-`sh` works whether the file kept its executable bit or not; quicklisp's
-extractor does not preserve it. The runner loads quicklisp (for bordeaux-threads), loads cl-cht from this
+The runner loads quicklisp (for bordeaux-threads), loads cl-cht from this
 checkout, and prints Markdown tables. Set `QUICKLISP_SETUP` if setup.lisp is
-not at `~/quicklisp/setup.lisp`. It uses SBCL's default heap: cl-cht does not
-depend on ironclad-unsafe, whose cold compile is the dependency here that
-needs a larger one.
+not at `~/quicklisp/setup.lisp`. It uses the default heap; cl-cht does not
+depend on ironclad-unsafe, whose cold compile is the dependency that needs a
+larger one.
+
+The checkout is put first in `CL_SOURCE_REGISTRY`; an explicitly set
+`CL_SOURCE_REGISTRY` is respected. `LISP=/home/turtle/ccl/lx86cl64` also sets
+`CCL_DEFAULT_DIRECTORY` so the kernel finds its image.
+
+## Comparators
+
+| implementation | built-in thread-safe table | keyword |
+| --- | --- | --- |
+| SBCL | `:synchronized` | `:synchronized t` |
+| CCL 1.12.2 | lock-free hash table | `:lock-free t` |
+| ECL 21.2.1 | `:synchronized` (unusable here) | `:synchronized t` |
+
+`locked` is a plain table plus one `bordeaux-threads` mutex, the portable
+baseline. `plain` is the ordinary table and is single-thread only.
+
+ECL 21.2.1's `:synchronized` table is excluded: it signals "Thread already
+owns this lock" while rehashing and under concurrent writers. A plain table
+without a lock is not thread-safe either (a concurrent-write probe hit a
+segfault), which is why the ECL baseline is the `locked` table.
 
 ## Method
 
 - 100,000 entries, fixnum keys, `:test 'eql`.
 - Access order is a precomputed LCG sequence over the key space; every
   implementation sees exactly the same sequence.
-- Every measurement is wall-clock, three repetitions, median reported.
-- `sb-ext:gc :full t` runs before each timed region.
-- Operations go through a function slot for every implementation, so the
-  call shape is the same for all of them. This slightly penalises SBCL's
-  `gethash`, which the compiler can otherwise open-code.
-- Insert and remove are measured over five fresh 100k tables per repetition,
-  because one 100k insert is only a few milliseconds and the clock ticks at
-  1 ms.
+- Every measurement is wall-clock, median of three repetitions (two on ECL,
+  where the operation counts are also reduced: 200k reads, 50k inserts, 100k
+  mixed operations per thread).
+- A full GC runs before each timed region; bytes consed are recorded where
+  the implementation exposes a counter (SBCL).
+- Insert and remove are measured over five fresh 100k tables per repetition.
 - The chained cl-cht backend rehashes at a 0.75 load factor, so `:size` equal
   to the entry count does not reserve room for that many entries. The
   benchmark asks the chained table for twice the entry count, which is what
-  SBCL's `:size` already does internally. The SIMD table already reserves
-  well beyond the entry count in `make-cht`, so it gets `:size` unchanged.
-- The plain SBCL table (`sb-hash`) is single-thread only: it is not safe for
-  concurrent writers, and the benchmark does not pretend otherwise.
+  SBCL's `:size` already does internally.
+- Operations go through a function slot for every implementation, so the call
+  shape is the same for all of them.
+- cl-cht rejects `:test 'equalp`; `sxhash` is consistent with `equal`, not
+  `equalp`, so 1/2 and 0.5 would hash differently despite being `equalp`.
+  The benchmark uses `eql`, as the tables do.
 
-## Workloads
-
-- `get hit` / `get miss` — 2M lookups on a fixed 100k table.
-- `put old` — 2M updates of existing keys.
-- `put new` — 500k inserts into fresh tables.
-- `remove` — 500k removals from fresh 100k tables.
-- `read scaling` — 1M lookups per thread on a shared table.
-- `disjoint-key write scaling` — each thread inserts 200k keys in its own
-  range; no two threads write the same key.
-- `90% read / 10% write` — reads over the shared table, writes into
-  per-thread key ranges.
-- Shard sweep — the sharded backend at 1, 4, 16, 64 and 256 shards, four
-  threads.
-
-## Results
-
-This host: SBCL 2.6.7, x86-64, 4 logical CPUs (KVM, Xeon Skylake), AVX2
-available, Linux. The machine was otherwise lightly loaded; absolute numbers
-on another host will differ, and the ratios are the useful part. This run used
-the local `sb-cpu-features` checkout at rev `12 c1a9fad05354`, which selects
-dispatch implementations at image start; see the last caveat.
+## SBCL 2.6.7, four-vCPU Skylake KVM guest
 
 ### Single thread, Mops/s
 
 | implementation | get hit | get miss | put old | put new | B/insert | remove |
 | -------------- | ------- | -------- | ------- | ------- | -------- | ------ |
-| sb-hash        | 4.35    | 7.04     | 4.10    | 11.36   | 0.00     | 13.89  |
-| sb-sync        | 2.30    | 3.97     | 2.15    | 5.00    | 0.00     | 5.00   |
-| cht-sync       | 1.39    | 2.04     | 1.38    | 2.31    | 31.95    | 1.58   |
-| cht-sharded    | 1.42    | 1.34     | 1.35    | 2.19    | 31.95    | 1.36   |
-| cht-simd       | 1.42    | 0.61     | 1.32    | 0.57    | 0.00     | 1.54   |
+| plain          | 4.76    | 6.49     | 5.49    | 12.50   | 0.00     | 12.50  |
+| sb-sync        | 2.03    | 3.52     | 2.38    | 4.81    | 0.00     | 4.63   |
+| locked         | 2.20    | 2.96     | 2.26    | 4.03    | 0.00     | 4.46   |
+| cht-sync       | 1.41    | 1.95     | 1.40    | 2.66    | 31.95    | 1.69   |
+| cht-sharded    | 1.36    | 1.32     | 1.40    | 2.12    | 31.95    | 1.25   |
+| cht-simd       | 1.34    | 0.54     | 1.29    | 0.50    | 0.00     | 1.44   |
 
-`B/insert` is bytes consed per insert during the insert measurement. The
-chained table stores a key/value pair as a cons in a bucket alist, so each
-insert allocates two conses (32 bytes on a 64-bit SBCL); SBCL's open table
-writes into preallocated slots.
+### Scaling, Mops/s (aggregate)
 
-### Scaling, Mops/s (aggregate over all threads)
+Reads, 1M lookups per thread:
 
-Read scaling — 1M lookups per thread:
+| threads | sb-sync | locked | cht-sync | cht-sharded | cht-simd |
+| ------- | ------- | ------ | -------- | ----------- | -------- |
+| 1       | 1.94    | 1.97   | 1.28     | 1.14        | 1.27     |
+| 2       | 1.04    | 0.97   | 0.68     | 2.01        | 1.76     |
+| 4       | 1.06    | 0.96   | 0.69     | 2.97        | 2.67     |
 
-| threads | sb-sync | cht-sync | cht-sharded | cht-simd |
-| ------- | ------- | -------- | ----------- | -------- |
-| 1       | 2.17    | 1.45     | 1.40        | 1.34     |
-| 2       | 1.02    | 0.67     | 1.82        | 1.80     |
-| 4       | 1.14    | 0.71     | 3.29        | 2.73     |
+Disjoint inserts, 200k per thread:
 
-Disjoint-key inserts — 200k per thread:
+| threads | sb-sync | locked | cht-sync | cht-sharded | cht-simd |
+| ------- | ------- | ------ | -------- | ----------- | -------- |
+| 1       | 4.17    | 3.85   | 2.08     | 1.67        | 0.47     |
+| 2       | 2.27    | 1.72   | 1.54     | 2.56        | 0.72     |
+| 4       | 2.08    | 1.60   | 1.33     | 2.90        | 1.12     |
 
-| threads | sb-sync | cht-sync | cht-sharded | cht-simd |
-| ------- | ------- | -------- | ----------- | -------- |
-| 1       | 4.55    | 2.38     | 1.52        | 0.49     |
-| 2       | 2.13    | 1.30     | 2.38        | 0.80     |
-| 4       | 1.77    | 1.29     | 2.94        | 1.27     |
+90% read / 10% write, 500k operations per thread:
 
-90% read / 10% write — 500k operations per thread:
+| threads | sb-sync | locked | cht-sync | cht-sharded | cht-simd |
+| ------- | ------- | ------ | -------- | ----------- | -------- |
+| 1       | 1.76    | 1.89   | 1.25     | 1.04        | 1.05     |
+| 2       | 0.93    | 0.90   | 0.62     | 1.68        | 1.68     |
+| 4       | 1.03    | 0.95   | 0.62     | 2.49        | 2.70     |
 
-| threads | sb-sync | cht-sync | cht-sharded | cht-simd |
-| ------- | ------- | -------- | ----------- | -------- |
-| 1       | 2.08    | 1.32     | 1.19        | 1.25     |
-| 2       | 0.94    | 0.62     | 1.95        | 1.67     |
-| 4       | 0.98    | 0.64     | 2.51        | 3.11     |
-
-The synchronized SBCL table serialises every operation, so its aggregate
-throughput does not grow with threads; it falls from 2.17 to 1.14 Mops/s on
-reads as threads pile up on the one lock. At four threads cl-cht's sharded
-table is about 2.9x faster for reads and 2.6x for the 90/10 mix. Disjoint
-inserts are the noisy number: 1.7x here, roughly parity in a second run of the
-published package. Every chained insert conses a pair and takes a shard lock,
-while SBCL writes into a preallocated slot.
-
-The sharded table is still not linear. A separate lock-only experiment (four
-threads, four locks spread far apart in the heap) reaches about 3.7x the
-one-thread rate, so plain lock acquisition is not the ceiling. At 16 shards,
-four threads randomly hit the same shard often enough to matter; the shard
-sweep below — 64 and 256 shards reach about 2.9x on reads — is the better
-picture. The default shard count is a compromise, not the fastest read
-configuration on a four-core box.
-
-### Shard count, sharded backend at four threads (Mops/s)
+Shards at four threads:
 
 | shards | read | write |
 | ------ | ---- | ----- |
-| 1      | 1.93 | 2.30  |
-| 4      | 2.32 | 2.33  |
-| 16     | 2.70 | 2.74  |
-| 64     | 4.00 | 2.02  |
-| 256    | 4.10 | 0.80  |
+| 1      | 2.60 | 2.74  |
+| 4      | 2.60 | 2.74  |
+| 16     | 2.97 | 3.12  |
+| 64     | 4.41 | 1.80  |
+| 256    | 4.57 | 0.86  |
 
-More shards help reads (less lock contention) and hurt writes (each shard's
-vectors and lock are another cache footprint, and per-shard rehashes are
-smaller but more frequent). 16 shards, the default, is the balanced choice
-for this mixed workload.
+The synchronized SBCL table serialises every operation and its read
+throughput falls with threads. cl-cht's sharded table is about 2.8x faster on
+reads and 2.4x on the 90/10 mix at four threads; disjoint inserts are
+1.4x here and have been parity in other runs. The insert path conses a pair
+per entry.
+
+## CCL 1.12.2, same host
+
+### Single thread, Mops/s
+
+| implementation | get hit | get miss | put old | put new | B/insert | remove |
+| -------------- | ------- | -------- | ------- | ------- | -------- | ------ |
+| plain          | 3.10    | 2.72     | 2.26    | 1.78    | n/a      | 2.21   |
+| ccl-lock-free  | 3.19    | 3.33     | 2.36    | 1.68    | n/a      | 2.26   |
+| locked         | 1.19    | 1.08     | 1.06    | 0.89    | n/a      | 1.02   |
+| cht-sync       | 0.96    | 1.09     | 0.88    | 0.58    | n/a      | 0.87   |
+| cht-sharded    | 0.64    | 0.58     | 0.63    | 0.48    | n/a      | 0.49   |
+
+### Scaling, Mops/s (aggregate)
+
+Reads, 1M lookups per thread:
+
+| threads | ccl-lock-free | locked | cht-sync | cht-sharded |
+| ------- | ------------- | ------ | -------- | ----------- |
+| 1       | 2.88          | 1.08   | 0.84     | 0.61        |
+| 2       | 6.47          | 0.58   | 0.53     | 0.96        |
+| 4       | 15.31         | 0.79   | 0.69     | 1.46        |
+
+Disjoint inserts, 200k per thread:
+
+| threads | ccl-lock-free | locked | cht-sync | cht-sharded |
+| ------- | ------------- | ------ | -------- | ----------- |
+| 1       | 1.57          | 0.87   | 0.55     | 0.39        |
+| 2       | 2.00          | 0.41   | 0.32     | 0.54        |
+| 4       | 1.32          | 0.47   | 0.34     | 0.71        |
+
+90% read / 10% write, 500k operations per thread:
+
+| threads | ccl-lock-free | locked | cht-sync | cht-sharded |
+| ------- | ------------- | ------ | -------- | ----------- |
+| 1       | 2.12          | 1.03   | 0.85     | 0.55        |
+| 2       | 4.36          | 0.59   | 0.48     | 0.90        |
+| 4       | 10.27         | 0.83   | 0.74     | 1.55        |
+
+CCL's `:lock-free` table is the clear winner here: it scales reads to 15.3
+Mops/s at four threads, more than 10x cl-cht's sharded table. cl-cht's chained
+backend works and scales a little, but it is not competitive on CCL.
+
+## ECL 21.2.1, same host
+
+ECL's `:synchronized` table is unusable (see above), so the comparison is
+cl-cht against the portable `locked` table.
+
+### Single thread, Mops/s
+
+| implementation | get hit | get miss | put old | put new | B/insert | remove |
+| -------------- | ------- | -------- | ------- | ------- | -------- | ------ |
+| plain          | 0.67    | 0.61     | 0.59    | 0.65    | n/a      | 0.76   |
+| locked         | 0.26    | 0.24     | 0.21    | 0.20    | n/a      | 0.28   |
+| cht-sync       | 0.31    | 0.34     | 0.22    | 0.24    | n/a      | 0.27   |
+| cht-sharded    | 0.26    | 0.19     | 0.19    | 0.15    | n/a      | 0.21   |
+
+### Scaling, Mops/s (aggregate)
+
+Reads, 200k lookups per thread:
+
+| threads | locked | cht-sync | cht-sharded |
+| ------- | ------ | -------- | ----------- |
+| 1       | 0.23   | 0.33     | 0.23        |
+| 2       | 0.02   | 0.02     | 0.44        |
+| 4       | 0.02   | 0.03     | 0.30        |
+
+Disjoint inserts, 50k per thread:
+
+| threads | locked | cht-sync | cht-sharded |
+| ------- | ------ | -------- | ----------- |
+| 1       | 0.20   | 0.26     | 0.15        |
+| 2       | 0.02   | 0.02     | 0.27        |
+| 4       | 0.02   | 0.02     | 0.26        |
+
+90% read / 10% write, 100k operations per thread:
+
+| threads | locked | cht-sync | cht-sharded |
+| ------- | ------ | -------- | ----------- |
+| 1       | 0.23   | 0.29     | 0.17        |
+| 2       | 0.03   | 0.03     | 0.32        |
+| 4       | 0.02   | 0.02     | 0.29        |
+
+Shards at four threads:
+
+| shards | read | write |
+| ------ | ---- | ----- |
+| 1      | 0.13 | 0.12  |
+| 4      | 0.13 | 0.10  |
+| 16     | 0.26 | 0.24  |
+| 64     | 0.45 | 0.29  |
+| 256    | 0.27 | 0.21  |
+
+ECL's mutex and thread runtime are slow: the single-lock baselines collapse
+from about 0.2 Mops/s to 0.02 under two threads. cl-cht's sharded table is the
+only one that scales at all, reaching 0.44 Mops/s on reads at two threads,
+but the absolute numbers are low and four threads are worse than two.
 
 ## Caveats
 
-- Run-to-run variance on this shared four-vCPU guest is significant for the
-  insert benchmark: a second run of the published package gave 2.0x on reads
-  and parity on inserts at four threads. Read and mixed ratios were stable;
-  the insert ratio was not.
-- One host, one SBCL. Mutex implementation and CPU count matter a lot;
-  re-run it on the machine you care about.
-- Keys are fixnums. String keys make `sxhash` more expensive for both sides,
-  and SBCL caches string hashes in the string object, so the balance can
-  shift.
-- The SIMD backend is not a win at this size. It allocates a sparse table per
-  shard, its misses scan more groups than a hit, and its per-shard tables are
-  larger than the chained buckets. It is included because it is part of
-  cl-cht, not because 100k fixnum keys is its target workload.
-- The dispatch probe is chosen by `sb-cpu-features` at image start, not on
-  every operation. The first version of this benchmark ran against the older
-  per-call selector; the difference is visible in the SIMD numbers (for
-  example, read scaling at four threads went from 2.07 to 2.73 Mops/s). The
-  selector cache is renewed at image start and after a feature re-probe.
+- One shared four-vCPU guest. Run-to-run variance is significant, especially
+  for inserts; the ratios are more useful than the absolute numbers.
+- Keys are fixnums. String keys make `sxhash` more expensive on every
+  implementation and can change the balance.
+- CCL `:lock-free` and SBCL `:synchronized` have different designs; the
+  comparison is "what the implementation gives you", not an apples-to-apples
+  lock implementation.
+- ECL's built-in synchronized table is broken in 21.2.1, not merely slower.
