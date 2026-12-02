@@ -102,8 +102,10 @@ Disjoint-key inserts — 200k per thread:
 The synchronized SBCL table serialises every operation, so its aggregate
 throughput does not grow with threads; it falls from 2.17 to 1.14 Mops/s on
 reads as threads pile up on the one lock. At four threads cl-cht's sharded
-table is about 2.9x faster for reads, 1.7x for disjoint inserts, and 2.6x for
-the 90/10 mix.
+table is about 2.9x faster for reads and 2.6x for the 90/10 mix. Disjoint
+inserts are the noisy number: 1.7x here, roughly parity in a second run of the
+published package. Every chained insert conses a pair and takes a shard lock,
+while SBCL writes into a preallocated slot.
 
 The sharded table is still not linear. A separate lock-only experiment (four
 threads, four locks spread far apart in the heap) reaches about 3.7x the
@@ -130,6 +132,10 @@ for this mixed workload.
 
 ## Caveats
 
+- Run-to-run variance on this shared four-vCPU guest is significant for the
+  insert benchmark: a second run of the published package gave 2.0x on reads
+  and parity on inserts at four threads. Read and mixed ratios were stable;
+  the insert ratio was not.
 - One host, one SBCL. Mutex implementation and CPU count matter a lot;
   re-run it on the machine you care about.
 - Keys are fixnums. String keys make `sxhash` more expensive for both sides,
