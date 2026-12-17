@@ -1,0 +1,93 @@
+(in-package #:cl-cht-tests)
+
+(def-suite cl-cht-suite :description "cl-cht concurrent hash table tests")
+(in-suite cl-cht-suite)
+
+(test basic-operations
+  (dolist (mode '(:synchronized :sharded :auto))
+    (let ((table (make-cht :test 'equal :mode mode)))
+      (multiple-value-bind (value present)
+          (cht-get table "missing")
+        (is (null value))
+        (is (null present)))
+      (is (equal "one" (cht-put table "key" "one")))
+      (is (eq (if (eq mode :synchronized) :synchronized :sharded)
+              (cht-mode table)))
+      (multiple-value-bind (value present)
+          (cht-get table "key")
+        (is (equal "one" value))
+        (is (eq t present)))
+      (is (= 1 (cht-count table)))
+      (is (equal "two" (cht-put table "key" "two")))
+      (is (= 1 (cht-count table)))
+      (is (eq t (cht-rem table "key")))
+      (is (null (cht-rem table "key")))
+      (is (zerop (cht-count table))))))
+
+(test hash-table-api
+  (let ((table (make-cht :test 'equal :mode :sharded)))
+    (setf (cht-gethash "a" table) 1)
+    (setf (cht-gethash "b" table) 2)
+    (is (= 1 (cht-gethash "a" table)))
+    (is (= 2 (cht-gethash "b" table)))
+    (is (= 2 (cht-hash-table-count table)))
+    (let ((seen nil))
+      (cht-maphash (lambda (key value) (push (cons key value) seen)) table)
+      (is (equal '(("a" . 1) ("b" . 2))
+                 (sort (copy-list seen) #'string< :key #'car))))
+    (is (eq t (cht-remhash "a" table)))
+    (cht-clrhash table)
+    (is (zerop (cht-hash-table-count table)))))
+
+(test keys-values-map-and-lock
+  (let ((table (make-cht :test 'eql :mode :sharded)))
+    (dotimes (i 20)
+      (cht-put table i (* i i)))
+    (is (= 20 (cht-count table)))
+    (is (equal (sort (copy-list (cht-keys table)) #'<)
+               (loop for i below 20 collect i)))
+    (is (equal (sort (copy-list (cht-values table)) #'<)
+               (loop for i below 20 collect (* i i))))
+    (let ((sum 0))
+      (cht-map (lambda (k v) (declare (ignore k)) (incf sum v)) table)
+      (is (= sum (loop for i below 20 sum (* i i)))))
+    (with-cht-lock (table 3)
+      (is (eq :sharded (cht-mode table))))
+    (cht-clr table)
+    (is (zerop (cht-count table)))))
+
+(test equalp-is-rejected
+  (signals error (make-cht :test 'equalp)))
+
+(test fast-falls-back-or-runs
+  (let ((table (make-cht :test 'eql :mode :fast)))
+    (case (cht-mode table)
+      (:sharded
+       (is (eq :sharded (cht-mode table))))
+      (:fast
+       (is (eq :simd (cl-cht::cht-backend table))))
+      (otherwise
+       (is nil)))
+    (cht-put table 1 "value")
+    (is (equal "value" (cht-get table 1)))
+    (is (eq t (cht-rem table 1)))
+    (is (null (cht-get table 1)))))
+
+(test concurrent-access
+  (let ((table (make-cht :test 'eql :mode :sharded :shards 16))
+        (threads nil))
+    (dotimes (i 4)
+      (let ((base (* i 100)))
+        (push (bordeaux-threads:make-thread
+               (lambda ()
+                 (dotimes (j 100)
+                   (setf (cht-gethash (+ base j) table) (+ base j)))))
+              threads)))
+    (dolist (thread threads)
+      (bordeaux-threads:join-thread thread))
+    (is (= 400 (cht-count table)))
+    (dotimes (i 400)
+      (is (= i (cht-get table i))))
+    (dotimes (i 400)
+      (cht-rem table i))
+    (is (zerop (cht-count table)))))

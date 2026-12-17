@@ -1,0 +1,69 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.lisp }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lisp: [sbcl, ccl, ecl]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lisp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl bzip2
+          case "${{ matrix.lisp }}" in
+            sbcl)
+              curl -fsSL https://downloads.sourceforge.net/project/sbcl/sbcl/2.6.7/sbcl-2.6.7-x86-64-linux-binary.tar.bz2 -o "$RUNNER_TEMP/sbcl.tar.bz2"
+              tar -xjf "$RUNNER_TEMP/sbcl.tar.bz2" -C "$RUNNER_TEMP"
+              (cd "$RUNNER_TEMP/sbcl-2.6.7-x86-64-linux" && sudo ./install.sh)
+              echo "LISP_BIN=sbcl" >> "$GITHUB_ENV"
+              ;;
+            ccl)
+              curl -fsSL https://github.com/Clozure/ccl/releases/download/v1.14/ccl-1.14-linuxx86.tar.gz -o "$RUNNER_TEMP/ccl.tar.gz"
+              tar -xzf "$RUNNER_TEMP/ccl.tar.gz" -C "$RUNNER_TEMP"
+              echo "CCL_DEFAULT_DIRECTORY=$RUNNER_TEMP/ccl" >> "$GITHUB_ENV"
+              echo "LISP_BIN=$RUNNER_TEMP/ccl/lx86cl64" >> "$GITHUB_ENV"
+              ;;
+            ecl)
+              sudo apt-get install -y ecl
+              echo "LISP_BIN=ecl" >> "$GITHUB_ENV"
+              ;;
+          esac
+
+      - name: Install Quicklisp
+        run: |
+          curl -fsSL https://beta.quicklisp.org/quicklisp.lisp -o "$RUNNER_TEMP/quicklisp.lisp"
+          case "${{ matrix.lisp }}" in
+            sbcl)
+              sbcl --non-interactive --load "$RUNNER_TEMP/quicklisp.lisp" \
+                --eval '(quicklisp-quickstart:install)'
+              ;;
+            ccl)
+              "$LISP_BIN" -n --batch --load "$RUNNER_TEMP/quicklisp.lisp" \
+                --eval '(quicklisp-quickstart:install)' --eval '(ccl:quit)'
+              ;;
+            ecl)
+              ecl --norc --load "$RUNNER_TEMP/quicklisp.lisp" \
+                --eval '(quicklisp-quickstart:install)' --eval '(ext:quit 0)'
+              ;;
+          esac
+
+      - name: Run tests
+        run: make test LISP="$LISP_BIN"
