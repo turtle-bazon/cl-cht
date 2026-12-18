@@ -51,11 +51,8 @@ jobs:
         run: |
           curl -fsSL https://beta.quicklisp.org/quicklisp.lisp -o "$RUNNER_TEMP/quicklisp.lisp"
           # sb-cpu-features (an SBCL dependency of cl-cht) is supplied by the
-          # bazon-public dist. Its systems.txt was generated on SBCL and lists
-          # SBCL-only systems under ironclad-unsafe/core; extract that release
-          # before any quickload so ASDF reads its real #+sbcl-guarded
-          # definition on CCL/ECL too.
-          QL_SETUP='(progn (ql-dist:install-dist "http://packages.bazon.ru/ql/bazon-public.txt" :prompt nil) (ql-dist:ensure-installed (ql-dist:find-release "ironclad-unsafe")))'
+          # bazon-public dist.
+          QL_SETUP='(ql-dist:install-dist "http://packages.bazon.ru/ql/bazon-public.txt" :prompt nil)'
           case "${{ matrix.lisp }}" in
             sbcl)
               sbcl --non-interactive --load "$RUNNER_TEMP/quicklisp.lisp" \
