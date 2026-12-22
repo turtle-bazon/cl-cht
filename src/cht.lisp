@@ -36,10 +36,10 @@
   (load-factor 0.75 :type single-float))
 
 (defvar *simd-available-p*
-  #+sbcl (and (member :x86-64 *features*)
-              (find-package :sb-cpu-features)
-              (fboundp 'sb-cpu-features:%sse2-load))
-  #-sbcl nil
+  #+(and sbcl x86-64)
+  (and (find-package :sb-cpu-features)
+       (fboundp 'sb-cpu-features:%sse2-load))
+  #-(and sbcl x86-64) nil
   "True when the SIMD-probed backend can run: SBCL on x86-64 with the SIMD
 intrinsics loaded from SB-CPU-FEATURES.")
 

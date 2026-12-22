@@ -8,7 +8,7 @@
 
 ;;; Layout constants and the SIMD shard type, loaded before both the SIMD and
 ;;; chained files.  The chained code mentions them in branches selected at
-;;; runtime, and the SIMD file is not compiled on non-SBCL platforms, so they
+;;; runtime, and the SIMD file is not compiled outside SBCL/x86-64, so they
 ;;; cannot live in either backend alone.
 (defconstant +simd-group+ 16)
 (defconstant +slot-empty+ #x80)
@@ -27,7 +27,7 @@
 ;;; the backend slot.  On implementations where src/simd.lisp is not built,
 ;;; define stubs so the compiler sees a definition; the branches are never
 ;;; taken because MAKE-CHT selects :CHAINED there.
-#-sbcl
+#-(and sbcl x86-64)
 (progn
   (defun %simd-get (&rest arguments)
     (declare (ignore arguments))
