@@ -1,5 +1,9 @@
 LISP ?= sbcl
 QUICKLISP_SETUP ?= $(HOME)/quicklisp/setup.lisp
+# Disable Quicklisp's local-projects searcher: tests resolve systems from the
+# checkout and dists, and ECL on Windows returns NIL for file-write-date on a
+# directory, which breaks the local-projects index freshness check.
+QL_INIT = --load "$(QUICKLISP_SETUP)" --eval '(setf ql:*local-project-directories* nil)'
 # Use the shell so a Lisp path containing spaces is not split by make's notdir.
 LISP_NAME := $(shell basename "$(LISP)")
 
@@ -26,7 +30,7 @@ CL_CHT_ROOT ?= $(CURDIR)
 ASDF_TREE = --eval '(asdf:initialize-source-registry (list :source-registry (list :tree "$(patsubst %/,%,$(CL_CHT_ROOT))/") :inherit-configuration))'
 
 RUN = "$(LISP)" $(LISP_BATCH_FLAGS) \
-      --load "$(QUICKLISP_SETUP)" $(ASDF_TREE)
+      $(QL_INIT) $(ASDF_TREE)
 
 .PHONY: test clean
 
