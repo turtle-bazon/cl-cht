@@ -60,6 +60,11 @@ scaling on four threads, a read/write mix, and a shard-count sweep. Run
 `sh benchmark/run.sh`, or `LISP=ecl sh benchmark/run.sh`; `benchmark/README.md`
 has the method and one host's results.
 
+## Tests
+
+`make test` runs the FiveAM suite. CI runs it with SBCL, Clozure CL and ECL
+on Linux, macOS, Windows and FreeBSD.
+
 ## License
 
 GPL-3.0-or-later, except the parts listed in `LICENSE-42ND-AT-THREADMILL`
